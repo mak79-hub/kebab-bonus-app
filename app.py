@@ -22,8 +22,9 @@ from flask import Flask, request, render_template, url_for, redirect, session, s
 from werkzeug.security import generate_password_hash, check_password_hash
 from pywebpush import webpush, WebPushException
 from praemien_katalog import PRAEMIEN_KATALOG, PRAEMIEN_EXTRAS, PRAEMIEN_MENUES
+import tischservice
 from schema import foundation, complete
-from shop import paid_positions, purchase_points, transaction
+from shop import config as shop_config, paid_positions, purchase_points, transaction
 from decimal import Decimal
 
 
@@ -228,6 +229,7 @@ def init_db():
     
     
         complete(cur)
+        tischservice.schema(cur)
 
 
 def make_qr_code(data):
@@ -2073,6 +2075,8 @@ def reader_fuer_station(station):
 
 
 def druckauftrag_anlegen(cur, bestellung_id, payload):
+    if "shop_name" not in payload:
+        payload["shop_name"] = shop_config(get_db_connection)["name"]
     cur.execute("""
         INSERT INTO druckauftraege (bestellung_id, payload)
         VALUES (%s, %s)
@@ -2139,8 +2143,8 @@ def api_theke_bestellungen():
                 b.vergebene_punkte,
                 (SELECT d.id FROM druckauftraege d WHERE d.bestellung_id=b.id
                  AND (d.status='FEHLER' OR (d.status='IN_DRUCK' AND d.uebernommen_am < now() - interval '5 minutes'))
-                 ORDER BY d.id LIMIT 1)
-            FROM bestellungen b
+                 ORDER BY d.id LIMIT 1), tg.tisch, tg.platz
+            FROM bestellungen b LEFT JOIN tisch_gaeste tg ON tg.id=b.tisch_gast_id
             WHERE b.bestelldatum = CURRENT_DATE OR (
                 b.status NOT IN ('BEZAHLT','STORNIERT')
                 AND b.sumup_status IN ('STARTED','PENDING','CANCEL_REQUESTED'))
@@ -2235,6 +2239,7 @@ def api_theke_bestellungen():
                 "station": zeile[23] or "",
                 "druckstatus": zeile[24],
                 "wiederholbarer_druckauftrag": zeile[26],
+                "tisch": zeile[27], "platz": zeile[28],
                 "erstellt_am": zeile[7].isoformat(),
                 "items": positionen_nach_bestellung.get(zeile[0], [])
             })
@@ -2267,7 +2272,7 @@ def api_bestellung():
         return jsonify({"ok": False, "fehler": "Die Bestellung enthält zu viele Positionen."}), 400
 
     bestellquelle_vorab = text_feld(daten, "bestellquelle", 30).upper() or "KUNDEN_APP"
-    if not (bestellquelle_vorab == "MITARBEITER" and theke_zugriff_erlaubt()):
+    if not (bestellquelle_vorab in ("MITARBEITER","TISCH") and theke_zugriff_erlaubt()):
         status = aktueller_bestellstatus()
         if not status["offen"]:
             meldung = "Heute ist Ruhetag. Bestellungen sind heute nicht möglich." if status["ruhetag"] else "Bestellungen sind zurzeit nicht verfügbar."
@@ -2286,6 +2291,10 @@ def api_bestellung():
         wiederholung = repeated_order(cur, meta)
         if wiederholung is not None:
             return wiederholung
+        tisch_gast_id = None
+        tisch_label = None
+        if bestellquelle_vorab == "TISCH":
+            tisch_gast_id, tisch_label = tischservice.gast_fuer_bestellung(cur, daten, theke_zugriff_erlaubt())
         cur.execute("SELECT pg_advisory_xact_lock(hashtext('bestellungen_tagesnummer_' || CURRENT_DATE::text));")
         cur.execute("""
             SELECT COALESCE(MAX(tagesnummer), 99) + 1
@@ -2299,7 +2308,7 @@ def api_bestellung():
         kunden_id = None
         kunden_code = session.get("kunde_id")
 
-        if kunden_code:
+        if kunden_code and not (tisch_gast_id and theke_zugriff_erlaubt()):
             cur.execute("""
                 SELECT id
                 FROM kunden
@@ -2315,7 +2324,7 @@ def api_bestellung():
         bestellquelle = text_feld(daten, "bestellquelle", 30).upper() or "KUNDEN_APP"
         bestellart = text_feld(daten, "bestellart", 20).upper() or "ABHOLUNG"
         station = text_feld(daten, "station", 30).upper()
-        erlaubte_quellen = {"KUNDEN_APP", "MITARBEITER", "BESTELLMONITOR_1", "BESTELLMONITOR_2"}
+        erlaubte_quellen = {"TISCH", "KUNDEN_APP", "MITARBEITER", "BESTELLMONITOR_1", "BESTELLMONITOR_2"}
         erlaubte_arten = {"ABHOLUNG", "VOR_ORT", "LIEFERUNG"}
         if bestellquelle not in erlaubte_quellen or bestellart not in erlaubte_arten:
             return jsonify({"ok": False, "fehler": "Bestellquelle oder Bestellart ist ungültig."}), 400
@@ -2323,7 +2332,7 @@ def api_bestellung():
             return jsonify({"ok": False, "fehler": "Nicht als Mitarbeiter angemeldet."}), 401
 
         zahlungsart = text_feld(daten, "zahlungsart", 30).upper() or "BAR"
-        erlaubte_zahlungen = {"BAR", "SUMUP", "BAR_LIEFERUNG", "KARTE_LIEFERUNG", "BEI_ABHOLUNG"}
+        erlaubte_zahlungen = {"OFFEN"} if tisch_gast_id else {"BAR", "SUMUP", "BAR_LIEFERUNG", "KARTE_LIEFERUNG", "BEI_ABHOLUNG"}
         if zahlungsart not in erlaubte_zahlungen:
             return jsonify({"ok": False, "fehler": "Zahlungsart ist ungültig."}), 400
         kundenname = text_feld(daten, "kundenname", 100)
@@ -2350,9 +2359,9 @@ def api_bestellung():
                 (token, tagesnummer, kunde_id, gesamtbetrag, zahlungsart,
                  bestellquelle, bestellart, kundenname, kunden_telefon,
                  lieferadresse, kundenhinweis, gewuenschte_zeit, station, sumup_reader_id,
-                 anfrage_id, anfrage_hash)
+                 anfrage_id, anfrage_hash, tisch_gast_id)
             VALUES
-                (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
         """, (
             token,
@@ -2360,7 +2369,7 @@ def api_bestellung():
             kunden_id,
             gesamtbetrag, zahlungsart, bestellquelle, bestellart, kundenname,
             kunden_telefon, lieferadresse, kundenhinweis, gewuenschte_zeit,
-            station or None, reader_fuer_station(station) or None, meta[0], meta[1]
+            station or None, None if tisch_gast_id else (reader_fuer_station(station) or None), meta[0], meta[1], tisch_gast_id
         ))
 
         bestellung_id = cur.fetchone()[0]
@@ -2418,7 +2427,7 @@ def api_bestellung():
             })
 
         druckauftrag_anlegen(cur, bestellung_id, {
-            "bestellnummer": tagesnummer, "quelle": bestellquelle, "bestellart": bestellart,
+            "tisch": tisch_label, "bestellnummer": tagesnummer, "quelle": bestellquelle, "bestellart": bestellart,
             "zahlungsart": zahlungsart,
             "kunde": {"name": kundenname, "telefon": kunden_telefon, "adresse": lieferadresse,
                       "zeit": gewuenschte_zeit, "hinweis": kundenhinweis},
@@ -2433,9 +2442,12 @@ def api_bestellung():
             "bestellnummer": tagesnummer,
             "token": token,
             "qr": "ORDER:" + token,
-            "druckstatus": "BEREIT"
+            "druckstatus": "BEREIT", "tisch": tisch_label
         })
 
+    except tischservice.TischFehler:
+        conn.rollback()
+        raise
     except Exception as e:
         conn.rollback()
         return jsonify({
@@ -3266,6 +3278,8 @@ def mitarbeiter():
 
             <a class="btn btn-green" href="/theke">🧾 Theke / Bestellungen</a>
 
+            <a class="btn btn-green" href="/kellner">Tischservice / Kellner</a>
+            <a class="btn btn-green" href="/kueche">Küchentablet</a>
             <a class="btn btn-orange" href="/mitarbeiter-bestellung">🛒 Neue Bestellung aufnehmen</a>
 
             <a class="btn btn-red" href="/scanner">QR-Code scannen</a>
@@ -5504,6 +5518,7 @@ def chef_einstellungen():
                 <a class="menu-box menu-purple" href="/chef-laden">Laden &amp; Module</a>
                 <a class="menu-box menu-orange" href="/chef-speisekarte">Speisekarte &amp; Preise</a>
                 <a class="menu-box menu-blue" href="/chef-sicherheit">Zwei-Faktor-Anmeldung</a>
+                <a class="menu-box menu-gray" href="/chef-tische">Tische, QR-Codes und Zahlungsarten</a>
                 <a class="menu-box menu-gray" href="/chef-terminals">Bestellgeräte autorisieren</a>
                 
 

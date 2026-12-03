@@ -1,0 +1,27 @@
+body.tischseite{margin:0;background:#101313;color:#f5f4ed;font:1rem/1.5 system-ui,sans-serif}
+.tischseite main{max-width:860px;margin:auto;padding:18px clamp(16px,4vw,36px) 48px}
+.tischseite header,.zeile,.aktionen,.eingabe,.tischseite nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.tischseite header{padding-bottom:14px;border-bottom:1px solid #444b45;font-weight:650}
+.tischseite a{color:#b4ecc0;text-underline-offset:.2em}
+.tischseite h1{font-size:clamp(1.7rem,5vw,2.4rem);line-height:1.15;margin:1.1em 0 .7em}
+.tischseite h2{font-size:1.15rem;margin:.5em 0}
+.tischseite article,.kachel,.kassieren{background:#1c211e;border:1px solid #424b44;border-radius:12px;padding:16px;margin:12px 0}
+.tischseite small,.gericht small{display:block;color:#cad1ca}
+.tischseite input:not([type=checkbox]){background:#101612;color:white;border:1px solid #7d897f;border-radius:7px;padding:10px;font:inherit;width:100%;box-sizing:border-box}
+.tischseite label{display:block;margin:8px 0;font-weight:600}
+.tischseite button,.tischseite .aktion{display:inline-block;background:#b6edbc;color:#14251a;font:600 1rem/1.3 system-ui;border:0;border-radius:8px;padding:12px 15px;cursor:pointer;text-decoration:none}
+.tischseite button:disabled{opacity:.5;cursor:default}
+.tischseite .zweitrangig,.tischseite .zweitlink{background:#303a33;color:white}
+.tischseite .eingabe{justify-content:flex-start;align-items:end;margin:12px 0}
+.tischseite .eingabe label{margin:0}
+.tischseite .raster,.tischseite .bons,.druckbogen{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin:16px 0}
+.tischseite .bons{grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr))}
+.kachel{margin:0;text-decoration:none}.tischseite .wahl{display:flex;gap:9px;align-items:center}
+.tischseite input[type=checkbox]{width:21px;height:21px;accent-color:#83d78e}
+.tischseite ul{padding-left:20px}.tischseite li span{color:#c4cfc5}
+.tischseite :focus-visible{outline:3px solid #ffdc84;outline-offset:3px}
+.betrag{font-size:2.5rem}.gericht{padding:10px 0;border-top:1px solid #414a42}
+.tischseite video{max-width:100%;max-height:300px;display:block}.tischseite video[hidden]{display:none}
+.qr{width:180px;height:180px;display:block;margin:12px auto;image-rendering:pixelated}
+.druckbogen{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}.druckbogen section{background:white;color:black;border:1px dashed #777;padding:16px;text-align:center;break-inside:avoid}
+@media print{body.tischseite{background:white;color:#111}.tischseite main{padding:0}.tischseite header,.tischseite main>button,.tischseite main>h1{display:none}.druckbogen{display:grid;grid-template-columns:1fr 1fr}.druckbogen section{break-inside:avoid}}

@@ -25,3 +25,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 "QR Code" is a registered trademark of DENSO WAVE INCORPORATED.
+
+## jsQR 1.4.0
+
+The table scanner uses the locally bundled jsQR decoder from
+https://github.com/cozmo/jsQR. The distribution is minified and covered by
+the Apache License 2.0. See [the bundled license](static/vendor/jsQR-LICENSE.txt).

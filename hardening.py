@@ -27,7 +27,9 @@ BONUS_ENDPOINTS = {'register','login','kunde','kunde_praemien','kunde_praemien_a
     'chef_einloesungen','chef_statistiken','chef_praemien','chef_praemie_neu','chef_praemie_bearbeiten',
     'chef_praemie_loeschen','chef_punkte_regel','chef_nachrichten','push_public_key','push_subscribe','customer_settings'}
 BONUS_ENDPOINTS.add('cancel_customer_reward')
-ORDER_ENDPOINTS = {'bestellen','mitarbeiter_bestellung','bestellterminal','api_bestellung','chef_menu','chef_terminals','terminal_activation'}
+ORDER_ENDPOINTS = {'bestellen','mitarbeiter_bestellung','bestellterminal','api_bestellung','chef_menu','chef_terminals','terminal_activation',
+                   'chef_tische','chef_tische_druck','chef_tische_qr','tisch_wahl','tisch_karte','tisch_beitritt','tisch_einzeln',
+                   'kellner_start','kellner_gastcode','kellner_tisch','kellner_bestellen','kellner_kassieren','kellner_zahlung','kueche_tablet','kueche_fertig'}
 
 
 def install(app, legacy):
@@ -92,7 +94,7 @@ def install(app, legacy):
     @app.context_processor
     def shop_context():
         context={'shop':cfg()}
-        if request.endpoint in {'bestellen','mitarbeiter_bestellung','bestellterminal'}:
+        if request.endpoint in {'bestellen','mitarbeiter_bestellung','bestellterminal','tisch_karte','kellner_bestellen'}:
             context['menu_catalog']=catalog(connect)
             context['staff_back_url']='/chef-dashboard' if access.role('chef') else '/mitarbeiter'
         elif request.endpoint=='kunde_praemien':
@@ -118,7 +120,7 @@ def install(app, legacy):
         # Central role boundary includes every current and future chef endpoint.
         if endpoint.startswith('chef_') and endpoint not in {'chef_login','chef_logout'} and not access.role('chef'):
             return redirect('/chef-login') if request.method=='GET' else error('Chef-Anmeldung erforderlich.',401)
-        if endpoint in {'mitarbeiter','scanner','mitarbeiter_kunde','punkte_einloesen','mitarbeiter_bestellung','theke'}:
+        if endpoint.startswith(('kellner_', 'kueche_')) or endpoint in {'mitarbeiter','scanner','mitarbeiter_kunde','punkte_einloesen','mitarbeiter_bestellung','theke'}:
             identity = access.staff()
             if not identity or (endpoint in {'mitarbeiter','scanner','mitarbeiter_kunde','punkte_einloesen'} and identity['role']!='mitarbeiter'):
                 return redirect(url_for('mitarbeiter_login',next=request.path)) if request.method=='GET' else error('Mitarbeiter-Anmeldung erforderlich.',401)
@@ -156,11 +158,20 @@ def install(app, legacy):
             if source=='MITARBEITER':
                 if not access.staff() or station!='THEKE':
                     return error('Autorisierter Thekenzugang erforderlich.',401)
+            elif source=='TISCH':
+                if station or data.get('bestellart')!='VOR_ORT' or data.get('zahlungsart')!='OFFEN':
+                    return error('Ungültiger Tischauftrag.')
             elif source.startswith('BESTELLMONITOR_'):
                 if not valid_terminal() or source!='BESTELLMONITOR_'+session['terminal_station'][-1] or station!=session['terminal_station'] or data.get('bestellart')!='VOR_ORT':
                     return error('Dieses Bestellterminal ist nicht autorisiert.',401)
             elif source!='KUNDEN_APP' or station or data.get('bestellart')=='VOR_ORT' or data.get('zahlungsart')=='SUMUP':
                 return error('Bestellquelle, Station oder Zahlungsart ist nicht erlaubt.')
+        if endpoint in {'api_bestellung_bezahlt','api_sumup_start','api_sumup_status','api_sumup_abbrechen','cancel_order'}:
+            with transaction(connect) as cur:
+                cur.execute("SELECT tisch_gast_id FROM bestellungen WHERE token=%s", (request.view_args['token'],))
+                row=cur.fetchone()
+                if row and row[0]:
+                    return error('Bitte die Tischrechnung im Kellnerbereich öffnen.',409)
         if endpoint=='api_praemien_bestellung':
             status = legacy['aktueller_bestellstatus']()
             if not status['offen']:
@@ -622,3 +633,5 @@ def install(app, legacy):
             rule.methods.add('POST')
     from order_safety import install_order_safety
     install_order_safety(app,legacy,access,connect,cfg)
+    from tischservice import install as install_tischservice
+    install_tischservice(app,legacy,access,connect)

@@ -52,6 +52,8 @@ def beleg(payload):
         f"{payload.get('bestellart', '')} | {payload.get('quelle', '')}",
         "=" * 42,
     ]
+    if payload.get("tisch"):
+        lines.insert(2, "TISCH / GAST: " + str(payload["tisch"]))
     for item in payload.get("positionen") or []:
         lines.append(f"{item.get('menge', 1)}x {item.get('produkt', '')} {item.get('variante', '')}".strip())
         if item.get("menue"):

@@ -31,12 +31,13 @@ def env(monkeypatch):
     customer_password=secrets.token_urlsafe(16)
     with psycopg2.connect(uri) as conn:
         with conn.cursor() as cur:
-            cur.execute('TRUNCATE kunden,mitarbeiter,bestellungen,bestellpositionen,punkte_bewegungen,kunden_laeden,push_subscriptions,push_nachrichten,personal_sitzungen,login_versuche,terminal_zugaenge,terminal_aktivierungen,druckauftraege,sicherheitsprotokoll RESTART IDENTITY CASCADE')
+            cur.execute('TRUNCATE tisch_zahlungen,tisch_gaeste,restaurant_tische,kunden,mitarbeiter,bestellungen,bestellpositionen,punkte_bewegungen,kunden_laeden,push_subscriptions,push_nachrichten,personal_sitzungen,login_versuche,terminal_zugaenge,terminal_aktivierungen,druckauftraege,sicherheitsprotokoll RESTART IDENTITY CASCADE')
             cur.execute("DELETE FROM einstellungen WHERE schluessel NOT IN ('_session_secret','_installation_shop_key')")
             cur.execute("INSERT INTO einstellungen(schluessel,wert) VALUES ('chef_pin',%s),('punkte_pro_euro','1')",(generate_password_hash(chef_pin),))
             cur.execute('INSERT INTO mitarbeiter(name,pin,aktiv) VALUES (%s,%s,TRUE) RETURNING id',('Synthetic Employee',generate_password_hash(staff_pin)));staff_id=cur.fetchone()[0]
             cur.execute("INSERT INTO kunden(kunden_id,vorname,nachname,geburtsdatum,passwort) VALUES ('KH-TEST-1','Synthetic','Customer','2000-01-01',%s) RETURNING id",(generate_password_hash(customer_password),));customer_id=cur.fetchone()[0]
             cur.execute('INSERT INTO kunden_laeden(kunde_id,laden_id) VALUES (%s,1)',(customer_id,))
+            cur.execute("UPDATE tisch_config SET anzahl=0,bar=true,karte=true,geraet='Kartengerät' WHERE id")
             cur.execute('UPDATE bonus_katalog SET aktiv=TRUE')
             from praemien_katalog import PRAEMIEN_KATALOG
             for pid,p in PRAEMIEN_KATALOG.items():

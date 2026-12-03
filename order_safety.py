@@ -23,13 +23,13 @@ def order_metadata(data, kind):
 
 def repeated_order(cur,meta):
     cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',(meta[0],))
-    cur.execute('SELECT id,tagesnummer,token,punkte_betrag,anfrage_hash,status FROM bestellungen WHERE anfrage_id=%s', (meta[0],))
+    cur.execute('SELECT b.id,b.tagesnummer,b.token,b.punkte_betrag,b.anfrage_hash,b.status,g.tisch,g.platz FROM bestellungen b LEFT JOIN tisch_gaeste g ON g.id=b.tisch_gast_id WHERE b.anfrage_id=%s', (meta[0],))
     row=cur.fetchone()
     if not row:
         return None
     if not secrets.compare_digest(row[4] or '',meta[1]):
         return jsonify(ok=False,fehler='Diese Anfragekennung wurde bereits für eine andere Bestellung verwendet. Bitte den Warenkorb erneut öffnen.'),409
-    return jsonify(ok=True,bestellung_id=row[0],bestellnummer=row[1],token=row[2],qr='ORDER:'+row[2],punkte=row[3],status=row[5],wiederholt=True)
+    return jsonify(ok=True,bestellung_id=row[0],bestellnummer=row[1],token=row[2],qr='ORDER:'+row[2],punkte=row[3],status=row[5],tisch=f"{row[6]}.{row[7]}" if row[6] else None,wiederholt=True)
 
 
 def install_order_safety(app,legacy,access,connect,cfg):

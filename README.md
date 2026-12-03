@@ -78,3 +78,32 @@ Die maßgebliche Einrichtungs-, Sicherheits- und Abnahmebeschreibung steht in
 [STARTBEREIT.md](STARTBEREIT.md). Die folgenden älteren Projektnotizen bleiben
 zur Nachvollziehbarkeit erhalten.
 
+
+## Tischbestellungen
+
+Im Chefbereich unter **Tische, QR-Codes und Zahlungsarten** die Tischanzahl
+und Barzahlung oder Kartenzahlung auswählen. Für Karten den Namen des
+vorhandenen Geräts eintragen. Im selben Bereich lassen sich Tischaufsteller
+mit einem eigenen QR je Tisch oder einem gemeinsamen QR zur Tischauswahl
+drucken. Beide Varianten führen zur vorhandenen Speisekarte.
+
+- Gäste erhalten mit ihrer ersten Bestellung eine Teilrechnung (z. B. 5.2).
+  Auf demselben Browser bleiben Nachbestellungen zugeordnet. Über „Gemeinsam
+  auf diese Rechnung bestellen“ können weitere Geräte nach Bestätigung beitreten.
+- Angemeldetes Personal öffnet `/kellner`, scannt den Tischcode oder gibt eine
+  Nummer ein. Die Kellneransicht kann auf dem Handy zum Home-Bildschirm hinzugefügt
+  werden. Bestellungen lassen sich für neue oder vorhandene Gäste aufnehmen.
+  Der persönliche Gast-QR verbindet auch eine vom Kellner eröffnete Rechnung
+  mit dem Handy des Gastes.
+- Das Küchentablet unter `/kueche` zeigt neu eingehende Bons mit Tisch, Gast
+  und Sonderwünschen. „Fertig zubereitet“ quittiert nur die Küchenanzeige.
+  Parallel läuft der vorhandene Druckdienst mit eigener Druckbestätigung.
+- Unter „Tischrechnungen / Kellner“ wählt das Personal einen, mehrere oder alle
+  offenen Gäste. Die Auswahl ist bis zur Bestätigung oder bewussten Freigabe
+  für weitere Bestellungen und Kassierer gesperrt. Nach einem Gerätewechsel
+  den offenen Kassiervorgang am Tisch wieder öffnen.
+- Bei Kartenzahlung den angezeigten Betrag am eigenen Terminal eingeben und
+  den erfolgreichen Gerätebeleg prüfen, bevor die Zahlung in der App bestätigt
+  wird. Die App erfasst den Abschluss des Tischkontos. Kassenbons erstellt
+  der Betrieb über seine vorhandene Kasse. Nach dem letzten offenen Gast
+  beginnt mit der nächsten Bestellung ein neuer Tischbesuch.
