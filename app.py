@@ -3777,6 +3777,7 @@ def chef_dashboard():
             <div class="menu-grid">
 
             <a class="menu-box menu-blue" href="/theke">🧾 Theke / Bestellungen</a>
+            <a class="menu-box menu-blue" href="/chef-tische"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#dine"></use></svg> Tische &amp; QR-Codes</a>
             <a class="menu-box menu-blue" href="/chef-kunden">👥 Kunden</a>
             <a class="menu-box menu-green" href="/chef-gutschriften">💰 Gutschriften</a>
             <a class="menu-box menu-orange" href="/chef-einloesungen">🎁 Einlösungen</a>

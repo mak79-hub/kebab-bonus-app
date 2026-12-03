@@ -9,7 +9,6 @@ import pytest
 from werkzeug.serving import make_server
 
 from test_readiness import login, sql
-from test_tischservice import einrichten
 
 
 @pytest.mark.skipif(
@@ -18,18 +17,14 @@ from test_tischservice import einrichten
 def test_tisch_vom_qr_bis_zum_gemeinsamen_kassieren(env):
     from playwright.sync_api import sync_playwright, expect
 
-    chef = einrichten(env)
+    chef = env["app"].test_client()
+    login(chef, env, "chef")
     personal = env["app"].test_client()
     login(personal, env, "staff")
     server = make_server("127.0.0.1", 0, env["app"], threaded=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     origin = "http://localhost:" + str(server.server_port)
-    # Use an authentic generated QR image with this local server's origin.
-    qr = chef.get(
-        "/chef-tische/qr/5.png",
-        headers={"Host": "localhost:" + str(server.server_port)},
-    )
     try:
         with sync_playwright() as p:
             executable = shutil.which("google-chrome") or shutil.which("chromium")
@@ -38,6 +33,21 @@ def test_tisch_vom_qr_bis_zum_gemeinsamen_kassieren(env):
                 args=["--no-sandbox"],
                 **({"executable_path": executable} if executable else {}),
             )
+            manager = browser.new_page()
+            manager.context.add_cookies(
+                [{"name": "session", "value": chef.get_cookie("session").value, "url": origin}]
+            )
+            manager.goto(origin + "/chef-dashboard")
+            manager.get_by_role("link", name="Tische & QR-Codes", exact=True).click()
+            expect(manager).to_have_url(origin + "/chef-tische")
+            anzahl = manager.get_by_label("Anzahl der Tische")
+            expect(anzahl).to_have_value("0")
+            anzahl.fill("8")
+            manager.get_by_label("Gerätename für das Personal").fill("VR-Terminal")
+            manager.get_by_role("button", name="Speichern", exact=True).click()
+            expect(manager.get_by_text("Einstellungen gespeichert.", exact=True)).to_be_visible()
+            manager.close()
+            qr = chef.get("/chef-tische/qr/5.png", base_url=origin)
             page = browser.new_page(viewport={"width": 390, "height": 844})
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
