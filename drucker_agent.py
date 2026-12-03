@@ -1,12 +1,10 @@
-"""Lokaler Küchen-Druckagent.
-
-Läuft später auf einem kleinen Rechner im Laden. Bis der Drucker feststeht,
-bleibt PRINT_MODE=disabled. Netzwerkfähige ESC/POS-Drucker können ohne weitere
-Bibliothek über Port 9100 angesprochen werden.
-"""
+"""Lokaler Küchen-Druckagent für Epson-USB- und ESC/POS-Netzwerkdrucker."""
+import argparse
 import json
 import os
 import socket
+import stat
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -16,6 +14,8 @@ APP_URL = os.environ.get("KEBAB_APP_URL", "").rstrip("/")
 TOKEN = os.environ.get("PRINT_AGENT_TOKEN", "")
 PRINT_MODE = os.environ.get("PRINT_MODE", "disabled").lower()
 PRINTER_HOST = os.environ.get("PRINTER_HOST", "")
+PRINTER_NAME = os.environ.get("PRINTER_NAME", "")
+PRINTER_DEVICE = os.environ.get("PRINTER_DEVICE", "/dev/usb/lp0")
 PRINTER_PORT = int(os.environ.get("PRINTER_PORT", "9100"))
 
 
@@ -82,36 +82,100 @@ def beleg(payload):
     return "\n".join(lines)
 
 
+def windows_usb(daten):
+    try:
+        import win32print
+    except ImportError as error:
+        raise RuntimeError("Für USB unter Windows bitte pywin32 installieren.") from error
+    if not PRINTER_NAME:
+        raise RuntimeError("PRINTER_NAME muss den installierten Epson-Drucker angeben.")
+    handle = win32print.OpenPrinter(PRINTER_NAME)
+    try:
+        win32print.StartDocPrinter(handle, 1, ("Küchenbon", None, "RAW"))
+        try:
+            win32print.StartPagePrinter(handle)
+            if win32print.WritePrinter(handle, daten) != len(daten):
+                raise OSError("Unvollständige Übergabe an die Windows-Druckwarteschlange.")
+            win32print.EndPagePrinter(handle)
+            win32print.EndDocPrinter(handle)
+        except Exception:
+            win32print.AbortPrinter(handle)
+            raise
+    finally:
+        win32print.ClosePrinter(handle)
+
+
 def drucken(text):
-    if PRINT_MODE != "escpos_tcp":
-        raise RuntimeError("Noch kein Drucker eingerichtet (PRINT_MODE=disabled).")
-    if not PRINTER_HOST:
-        raise RuntimeError("PRINTER_HOST fehlt.")
-    daten = b"\x1b\x40" + text.encode("cp858", errors="replace") + b"\n\n\x1d\x56\x00"
-    with socket.create_connection((PRINTER_HOST, PRINTER_PORT), timeout=10) as verbindung:
-        verbindung.sendall(daten)
+    # Epson PC858: westeuropäische Umlaute und Eurozeichen.
+    daten = b"\x1b@\x1bt\x13" + text.encode("cp858", errors="replace") + b"\n\n\x1dV\x00"
+    if PRINT_MODE == "escpos_usb":
+        if sys.platform == "win32":
+            windows_usb(daten)
+        elif sys.platform.startswith("linux"):
+            fd = os.open(PRINTER_DEVICE, os.O_WRONLY)
+            try:
+                if not stat.S_ISCHR(os.fstat(fd).st_mode):
+                    raise OSError("PRINTER_DEVICE muss auf das USB-Druckgerät zeigen.")
+                rest = memoryview(daten)
+                while rest:
+                    anzahl = os.write(fd, rest)
+                    if not anzahl:
+                        raise OSError("Unvollständige Übergabe an den USB-Drucker.")
+                    rest = rest[anzahl:]
+            finally:
+                os.close(fd)
+        else:
+            raise RuntimeError("USB-Druck wird unter Windows und Linux unterstützt.")
+    elif PRINT_MODE == "escpos_tcp":
+        if not PRINTER_HOST:
+            raise RuntimeError("PRINTER_HOST fehlt.")
+        with socket.create_connection((PRINTER_HOST, PRINTER_PORT), timeout=10) as verbindung:
+            verbindung.sendall(daten)
+    else:
+        raise RuntimeError("PRINT_MODE auf escpos_usb oder escpos_tcp setzen.")
+
+
+def bearbeite_auftrag(auftrag):
+    meldung = {"schluessel": auftrag["schluessel"], "status": "GEDRUCKT"}
+    try:
+        drucken(beleg(auftrag["payload"]))
+    except Exception as error:
+        meldung.update(status="FEHLER", fehler=str(error))
+    # Bei verlorenem ACK nur die Rückmeldung wiederholen. Nie den Bon neu ausgeben.
+    while True:
+        try:
+            api(f"/api/druckauftraege/{auftrag['id']}/status", "POST", meldung)
+            return
+        except urllib.error.HTTPError as error:
+            if error.code in (404, 409):
+                print("Übernahme nicht mehr gültig. Bon an der Theke prüfen.", flush=True)
+                return
+            print("Druckstatus nicht bestätigt:", error, flush=True)
+        except (OSError, ValueError) as error:
+            print("Druckstatus nicht bestätigt:", error, flush=True)
+        time.sleep(2)
 
 
 def run():
+    if PRINT_MODE not in ("escpos_usb", "escpos_tcp"):
+        raise SystemExit("Druckdienst deaktiviert. PRINT_MODE auf escpos_usb oder escpos_tcp setzen.")
     if not APP_URL or not TOKEN:
-        raise SystemExit("KEBAB_APP_URL und PRINT_AGENT_TOKEN muessen gesetzt sein.")
+        raise SystemExit("KEBAB_APP_URL und PRINT_AGENT_TOKEN müssen gesetzt sein.")
     while True:
         try:
-            result = api("/api/druckauftraege")
-            for auftrag in result.get("auftraege") or []:
-                try:
-                    drucken(beleg(auftrag["payload"]))
-                    api(f"/api/druckauftraege/{auftrag['id']}/status", "POST", {"status": "GEDRUCKT"})
-                except Exception as error:
-                    if PRINT_MODE != "disabled":
-                        api(f"/api/druckauftraege/{auftrag['id']}/status", "POST", {
-                            "status": "FEHLER", "fehler": str(error)
-                        })
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
-            print("Druckdienst nicht erreichbar:", error)
+            auftrag = api("/api/druckauftraege/uebernehmen", "POST", {}).get("auftrag")
+            if auftrag:
+                bearbeite_auftrag(auftrag)
+                continue
+        except (OSError, ValueError) as error:
+            print("Druckdienst nicht erreichbar:", error, flush=True)
         time.sleep(2)
 
 
 if __name__ == "__main__":
-    run()
-
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--test", action="store_true", help="Nur einen lokalen Testbon drucken.")
+    if parser.parse_args().test:
+        drucken("USB / ESC-POS TEST\nKüche · Döner · 12,50 €\nENDE TESTBON")
+    else:
+        run()

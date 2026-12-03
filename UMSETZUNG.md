@@ -28,11 +28,10 @@ Onlinezahlung von zu Hause ist bewusst noch nicht als scheinbar fertige Funktion
 eingebaut. Dafür wird ein separater SumUp-Online-Checkout benötigt; die vorhandene
 Cloud-API steuert die physischen Solo-Geräte im Laden.
 
-## Noch nicht aktivierbar
+## Einrichtung vor Ort
 
-- Echter Küchendruck: Bestellungen stehen vollständig als `BEREIT` in der
-  Druckwarteschlange. Sobald das Druckermodell bekannt ist, wird der passende
-  Adapter aktiviert.
+- Für den Epson TM-T88V den lokalen USB-Druckagenten einrichten und einen
+  Testbon ausgeben. Die Schritte stehen in der [Druckeranleitung](README.md#epson-tm-t88v-über-usb).
 - Bestellmonitor-Zahlungen: In Render müssen nach dem Kauf und Koppeln der Geräte
   `SUMUP_READER_TERMINAL_1` und `SUMUP_READER_TERMINAL_2` gesetzt werden.
 

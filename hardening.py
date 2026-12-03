@@ -140,7 +140,7 @@ def install(app, legacy):
             if not valid_terminal() or session.get('terminal_station')!='TERMINAL_'+str(request.view_args['nummer']):
                 return redirect('/terminal-aktivieren')
         if request.method in {'POST','PUT','PATCH','DELETE'}:
-            agent = endpoint=='api_druckauftrag_status' and legacy['druck_agent_erlaubt']()
+            agent = endpoint in {'api_druckauftrag_status', 'api_druckauftrag_uebernehmen'} and legacy['druck_agent_erlaubt']()
             token = request.headers.get('X-CSRF-Token') or request.form.get('_csrf','')
             expected = session.get('_csrf','')
             if not agent and (not expected or not token or not secrets.compare_digest(str(token),str(expected))):
