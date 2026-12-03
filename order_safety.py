@@ -23,13 +23,13 @@ def order_metadata(data, kind):
 
 def repeated_order(cur,meta):
     cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',(meta[0],))
-    cur.execute('SELECT id,tagesnummer,token,punkte_betrag,anfrage_hash,status FROM bestellungen WHERE anfrage_id=%s', (meta[0],))
+    cur.execute('SELECT b.id,b.tagesnummer,b.token,b.punkte_betrag,b.anfrage_hash,b.status,g.tisch,g.platz FROM bestellungen b LEFT JOIN tisch_gaeste g ON g.id=b.tisch_gast_id WHERE b.anfrage_id=%s', (meta[0],))
     row=cur.fetchone()
     if not row:
         return None
     if not secrets.compare_digest(row[4] or '',meta[1]):
         return jsonify(ok=False,fehler='Diese Anfragekennung wurde bereits für eine andere Bestellung verwendet. Bitte den Warenkorb erneut öffnen.'),409
-    return jsonify(ok=True,bestellung_id=row[0],bestellnummer=row[1],token=row[2],qr='ORDER:'+row[2],punkte=row[3],status=row[5],wiederholt=True)
+    return jsonify(ok=True,bestellung_id=row[0],bestellnummer=row[1],token=row[2],qr='ORDER:'+row[2],punkte=row[3],status=row[5],tisch=f"{row[6]}.{row[7]}" if row[6] else None,wiederholt=True)
 
 
 def install_order_safety(app,legacy,access,connect,cfg):
@@ -125,7 +125,7 @@ def install_order_safety(app,legacy,access,connect,cfg):
             if not row: return jsonify(ok=False,fehler='Bestellung nicht gefunden.'),404
             if row[1]=='STORNIERT': return jsonify(ok=True,status='STORNIERT',bereits_storniert=True)
             if row[1]=='BEZAHLT': return jsonify(ok=False,fehler='Bezahlte Bestellungen benötigen einen getrennten Erstattungsablauf.'),409
-            if row[2] in ('STARTED','PENDING'):
+            if row[2] in ('STARTED','PENDING','CANCEL_REQUESTED'):
                 return jsonify(ok=False,fehler='Zuerst laufende Kartenzahlung abbrechen und Status prüfen.'),409
             cur.execute("UPDATE bestellungen SET status='STORNIERT',druckstatus=CASE WHEN druckstatus='GEDRUCKT' THEN druckstatus ELSE 'STORNIERT' END WHERE id=%s",(row[0],))
             cur.execute("UPDATE druckauftraege SET status='STORNIERT' WHERE bestellung_id=%s AND status IN ('BEREIT','FEHLER')",(row[0],))
@@ -136,7 +136,20 @@ def install_order_safety(app,legacy,access,connect,cfg):
     def retry_print(auftrag_id):
         if not access.staff(): return jsonify(ok=False,fehler='Personal-Anmeldung erforderlich.'),401
         with transaction(connect) as cur:
-            cur.execute("UPDATE druckauftraege d SET status='BEREIT',fehler=NULL FROM bestellungen b WHERE d.id=%s AND d.bestellung_id=b.id AND d.status='FEHLER' AND b.status<>'STORNIERT' RETURNING d.bestellung_id",(auftrag_id,));row=cur.fetchone()
-            if not row:return jsonify(ok=False,fehler='Nur fehlgeschlagene, nicht stornierte Aufträge können wiederholt werden.'),409
-            cur.execute("UPDATE bestellungen SET druckstatus='BEREIT' WHERE id=%s",(row[0],));access.audit(cur,'PRINT_RETRIED',auftrag_id)
+            cur.execute("""
+                SELECT b.id, b.status FROM bestellungen b JOIN druckauftraege d ON d.bestellung_id=b.id
+                WHERE d.id=%s FOR UPDATE OF b
+            """, (auftrag_id,))
+            order = cur.fetchone()
+            if not order or order[1] == 'STORNIERT':
+                return jsonify(ok=False, fehler='Dieser Bon kann nicht erneut gedruckt werden.'), 409
+            cur.execute("""
+                UPDATE druckauftraege SET status='BEREIT', fehler=NULL, auftragsschluessel=NULL, uebernommen_am=NULL
+                WHERE id=%s AND (status='FEHLER' OR (status='IN_DRUCK' AND uebernommen_am < now() - interval '5 minutes'))
+                RETURNING id
+            """, (auftrag_id,))
+            if not cur.fetchone():
+                return jsonify(ok=False, fehler='Der Druckauftrag hat sich inzwischen geändert.'), 409
+            cur.execute("UPDATE bestellungen SET druckstatus='BEREIT' WHERE id=%s", (order[0],))
+            access.audit(cur,'PRINT_RETRIED',auftrag_id)
         return jsonify(ok=True)

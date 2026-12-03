@@ -474,8 +474,10 @@
         ::-webkit-scrollbar-track { background: transparent; }
         ::-webkit-scrollbar-thumb { background: #333; border-radius: 4px; }
         @media (min-width: 768px) { .products { grid-template-columns: repeat(3, 1fr); } .category-grid { grid-template-columns: repeat(3, 1fr); } .menu-product-grid { grid-template-columns: repeat(3, 1fr); } body { max-width: 500px; margin: 0 auto; } }
+    [data-tisch-form] label:not(.tisch-hinweis) {display:none!important}
     </style>
     <script src="/static/vendor/qrcode.min.js"></script>
+{% if app_mode == 'tisch' and kellner %}<link rel="manifest" href="/static/kellner.webmanifest">{% endif %}
 </head>
 <body>
 
@@ -486,13 +488,15 @@
             <img class="logo-icon" src="{{ shop.logo }}" alt="{{ shop.name }}">
             <div class="logo-text">
                 <h1>{{ shop.name }}</h1>
-                <span>{{ shop.city }} • {% if app_mode == 'mitarbeiter' %}Mitarbeiterbestellung{% elif app_mode == 'terminal' %}Bestellterminal {{ station[-1] }}{% else %}Speisekarte{% endif %}</span>
+                <span>{{ shop.city }} • {% if app_mode == 'tisch' %}Tisch {{ tisch_nr }}{% if platz %} · Gast {{ platz }}{% endif %}{% elif app_mode == 'mitarbeiter' %}Mitarbeiterbestellung{% elif app_mode == 'terminal' %}Bestellterminal {{ station[-1] }}{% else %}Speisekarte{% endif %}</span>
             </div>
         </div>
         <button class="cart-btn" onclick="toggleCart()" aria-label="Warenkorb"><svg class="ui-icon"><use href="/static/icons/ui-icons.svg#cart"></use></svg><span class="cart-badge" id="cartBadge">0</span></button>
     </div>
     <div class="toggle-bar">
-        {% if app_mode == 'terminal' %}
+        {% if app_mode == 'tisch' %}
+        <strong>Tisch {{ tisch_nr }}{% if platz %} · Rechnung {{ tisch_nr }}.{{ platz }} · {{ offen_cent|eurocent }} offen{% elif kellner %} · Neuer Gast{% else %} · Eigene Rechnung{% endif %}</strong>
+        {% elif app_mode == 'terminal' %}
         <button class="toggle-btn active" onclick="setMode(this,'VOR_ORT')"><svg class="ui-icon"><use href="/static/icons/ui-icons.svg#dine"></use></svg> Vor Ort</button>
         {% else %}
         <button class="toggle-btn active" onclick="setMode(this,'ABHOLUNG')"><svg class="ui-icon"><use href="/static/icons/ui-icons.svg#pickup"></use></svg> Abholung</button>
@@ -500,13 +504,15 @@
         {% if app_mode == 'mitarbeiter' %}<button class="toggle-btn" onclick="setMode(this,'VOR_ORT')"><svg class="ui-icon"><use href="/static/icons/ui-icons.svg#dine"></use></svg> Vor Ort</button>{% endif %}
         {% endif %}
     </div>
-    {% if app_mode != 'terminal' %}
+    {% if app_mode not in ('terminal','tisch') %}
     <div class="ordering-info">
         <strong>Bestellzeiten:</strong> {% for day,label in [('0','Mo'),('1','Di'),('2','Mi'),('3','Do'),('4','Fr'),('5','Sa'),('6','So')] %}{{ label }} {{ (shop.hours[day][0] ~ '–' ~ shop.hours[day][1]) if shop.hours.get(day) else 'Ruhetag' }}{% if not loop.last %} · {% endif %}{% endfor %}
         <div class="delivery-only delivery-info"><strong>Lieferung ab:</strong> {% for city,minimum in shop.delivery.items() %}{{ city }} ab {{ minimum }} €{% if not loop.last %} · {% endif %}{% endfor %}</div>
     </div>
     {% endif %}
-    {% if app_mode == 'kunde' %}<div class="closed-notice" id="closedNotice" role="status" style="display:none;"></div>{% endif %}
+    {% if gemeinsam %}<form method="post" action="{{ url_for('tisch_einzeln',nr=tisch_nr) }}"><button type="submit">Zur eigenen Rechnung wechseln</button></form>{% endif %}
+    {% if teilen %}<details class="ordering-info"><summary>Gemeinsam auf diese Rechnung bestellen</summary><p>Öffnet diesen Link auf dem anderen Handy, um eure Bestellungen zu sammeln.</p><a href="{{ teilen }}" style="color:inherit">{{ tisch_nr }}.{{ platz }} öffnen</a> <button type="button" onclick="teileRechnung()">Link teilen</button><div id="teilQR"></div></details>{% endif %}
+    {% if app_mode == 'kunde' or (app_mode == 'tisch' and not kellner) %}<div class="closed-notice" id="closedNotice" role="status" style="display:none;"></div>{% endif %}
 </div>
 
 <!-- ===== EBENE 1: STARTSEITE – Kategorien-Kacheln ===== -->
@@ -568,7 +574,7 @@
         <div class="cart-summary-row" style="display:none"><span>Liefergebühr</span><span id="cartFee">Kostenlos</span></div>
         <div class="cart-total"><span>Gesamt</span><span id="cartTotal">0,00€</span></div>
         <div class="delivery-only minimum-note" id="minimumNote">Bitte Lieferort auswählen.</div>
-        <div class="order-data">
+        <div class="order-data"{% if app_mode == 'tisch' %} data-tisch-form{% endif %}>
             <label>Name<input id="orderName" maxlength="100" placeholder="Name (bei Lieferung erforderlich)"></label>
             <label>Telefon<input id="orderPhone" maxlength="40" inputmode="tel" placeholder="Telefon (bei Lieferung erforderlich)"></label>
             <label class="delivery-only">Lieferort<select id="orderDistrict" onchange="updateMinimumNote()">
@@ -577,7 +583,7 @@
             </select></label>
             <label class="delivery-only">Lieferadresse<textarea id="orderAddress" maxlength="300" placeholder="Straße, Hausnummer und PLZ"></textarea></label>
             <label>Gewünschte Zeit<input id="orderTime" maxlength="80" placeholder="Sofort oder z. B. 18:30 Uhr"></label>
-            <label>Hinweis<textarea id="orderNote" maxlength="500" placeholder="Hinweis für Küche oder Lieferung"></textarea></label>
+            <label class="tisch-hinweis">Hinweis<textarea id="orderNote" maxlength="500" placeholder="Hinweis für Küche oder Lieferung"></textarea></label>
             <label>Zahlungsart<select id="paymentType"></select></label>
         </div>
         <button class="checkout-btn" id="checkoutButton" onclick="checkout()">{% if app_mode == 'mitarbeiter' %}<svg class="ui-icon"><use href="/static/icons/ui-icons.svg#printer"></use></svg> Bestellung drucken{% elif app_mode == 'terminal' %}<svg class="ui-icon"><use href="/static/icons/ui-icons.svg#card"></use></svg> Bestellen &amp; Karte zahlen{% else %}<svg class="ui-icon"><use href="/static/icons/ui-icons.svg#check"></use></svg> Jetzt bestellen{% endif %}</button>
@@ -593,8 +599,8 @@
         <p style="color:var(--gray);margin-bottom:8px;">Deine Bestellnummer</p>
         <div class="order-number" id="orderNumber">#0000</div>
         <div class="qr-container" id="qrContainer"></div>
-        <p class="order-hint">Zeige den QR-Code an der Theke vor oder nenne deine Bestellnummer.</p>
-        <button class="success-btn" onclick="closeSuccess()">Fertig</button>
+        <p class="order-hint">{% if app_mode == 'tisch' %}Deine Bestellung ist in der Küche. Bezahlt wird beim Service.{% else %}Zeige den QR-Code an der Theke vor oder nenne deine Bestellnummer.{% endif %}</p>
+        <button class="success-btn" onclick="closeSuccess()">{% if app_mode == 'tisch' and kellner %}Zur Tischübersicht{% elif app_mode == 'tisch' %}Zurück zum Tisch · nachbestellen{% else %}Fertig{% endif %}</button>
     </div>
 </div>
 
@@ -628,12 +634,22 @@ let selectedSide = null;
 let currentCategoryId = null;
 let menuPreselected = null;
 const APP_MODE = {{ app_mode|tojson }};
+const TISCH_TICKET = {{ tisch_ticket|default(none)|tojson }};
+const KELLNER = {{ kellner|default(false)|tojson }};
+const TEIL_LINK = {{ teilen|default(none)|tojson }};
+function teileRechnung() {
+    if (navigator.share) navigator.share({url:TEIL_LINK}).catch(function(){});
+    else if (!document.getElementById('teilQR').hasChildNodes())
+        new QRCode(document.getElementById('teilQR'), {text:TEIL_LINK,width:160,height:160});
+}
 const ORDER_STATION = {{ station|tojson }};
 const ORDER_SOURCE = {{ bestellquelle|tojson }};
 const CUSTOMER_ID = {{ (session.get('kunde_id') if shop.modules in ['both','bonus'] else none)|tojson }};
 
 function bestellseiteZurueck() {
-    if (APP_MODE === 'mitarbeiter') {
+    if (APP_MODE === 'tisch') {
+        window.location.href = KELLNER ? {{ ('/kellner/' ~ tisch_nr)|tojson }} : '/tisch';
+    } else if (APP_MODE === 'mitarbeiter') {
         window.location.href = {{ staff_back_url|default('/mitarbeiter')|tojson }};
     } else if (APP_MODE === 'kunde' && CUSTOMER_ID) {
         window.location.href = '/kunde/' + encodeURIComponent(CUSTOMER_ID);
@@ -642,11 +658,12 @@ function bestellseiteZurueck() {
     }
 }
 
+const pruefeZeiten = APP_MODE === 'kunde' || (APP_MODE === 'tisch' && !KELLNER);
 let bestellstatus = null;
 let serverZeitOffset = 0;
 
 function zeigeBestellstatus() {
-    if (APP_MODE !== 'kunde' || !bestellstatus) return;
+    if (!pruefeZeiten || !bestellstatus) return;
     var notice = document.getElementById('closedNotice');
     var button = document.getElementById('checkoutButton');
     button.disabled = !bestellstatus.offen;
@@ -666,7 +683,7 @@ function zeigeBestellstatus() {
 }
 
 async function ladeBestellstatus() {
-    if (APP_MODE !== 'kunde') return;
+    if (!pruefeZeiten) return;
     try {
         var response = await fetch('/api/bestellstatus', {cache:'no-store'});
         if (!response.ok) return;
@@ -676,7 +693,7 @@ async function ladeBestellstatus() {
         zeigeBestellstatus();
     } catch (error) { /* Beim Absenden prüft der Server erneut. */ }
 }
-let orderMode = APP_MODE === 'terminal' ? 'VOR_ORT' : 'ABHOLUNG';
+let orderMode = ['terminal','tisch'].includes(APP_MODE) ? 'VOR_ORT' : 'ABHOLUNG';
 
 function isDoenerProduct(item) {
     if (item.cat === 'koefte') return true;
@@ -1226,7 +1243,7 @@ async function checkout() {
     if (window.rewardClosed) { alert("Bestellungen sind zurzeit nicht verfügbar."); return; }
     orderRequestId = orderRequestId || crypto.randomUUID().replaceAll("-", "");
     if (!cart.length) return;
-    if (APP_MODE === 'kunde' && bestellstatus && !bestellstatus.offen) {
+    if (pruefeZeiten && bestellstatus && !bestellstatus.offen) {
         zeigeBestellstatus();
         return;
     }
@@ -1261,6 +1278,7 @@ async function checkout() {
             },
             body: JSON.stringify({
                 items: cart,
+                ...(TISCH_TICKET ? {tisch_ticket:TISCH_TICKET} : {}),
                 anfrage_id: orderRequestId,
                 bestellquelle: ORDER_SOURCE,
                 bestellart: orderMode,
@@ -1293,7 +1311,10 @@ async function checkout() {
         var qrEl = document.getElementById('qrContainer');
         qrEl.innerHTML = '';
 
-        new QRCode(qrEl, {
+        if (APP_MODE === 'tisch') {
+            document.getElementById('orderNumber').textContent = data.tisch;
+            document.querySelector('.success-box p').textContent = 'Deine Tischrechnung';
+        } else new QRCode(qrEl, {
             text: data.qr,
             width: 240,
             height: 240,
@@ -1320,12 +1341,21 @@ async function checkout() {
 }
 
 function closeSuccess() {
+    if (APP_MODE === 'tisch') {
+        if (KELLNER) location.href = {{ ('/kellner/' ~ tisch_nr)|tojson }};
+        else location.reload();
+        return;
+    }
     if (APP_MODE === 'mitarbeiter') window.location.href = "/mitarbeiter-bestellung";
     else if (APP_MODE === 'terminal') window.location.href = "/bestellterminal/" + ORDER_STATION.slice(-1);
     else window.location.href = "/";
 }
 function paymentOptions() {
     var select = document.getElementById('paymentType');
+    if (APP_MODE === 'tisch') {
+        select.innerHTML = '<option value="OFFEN">Am Tisch bezahlen</option>';
+        return;
+    }
     if (APP_MODE === 'terminal') {
         select.innerHTML = '<option value="SUMUP">Kartenzahlung am Terminal</option>';
         return;
@@ -1377,7 +1407,7 @@ async function startTerminalPayment(token) {
 init();
 paymentOptions();
 ladeBestellstatus();
-if (APP_MODE === 'kunde') {
+if (pruefeZeiten) {
     setInterval(ladeBestellstatus, 30000);
     setInterval(zeigeBestellstatus, 1000);
 }

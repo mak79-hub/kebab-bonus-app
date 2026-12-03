@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% if seite=='kueche' %}Küche{% elif seite=='zahlung' %}Zahlung{% else %}Tischservice{% endif %} · {{ shop.name }}</title>
+{% if seite in ('tisch','zahlung','gastcode') or (seite=='wahl' and kellner) %}<link rel="manifest" href="/static/kellner.webmanifest"><meta name="theme-color" content="#101313"><link rel="apple-touch-icon" href="/static/icons/icon-192.png">{% endif %}
+<link rel="stylesheet" href="/static/tischservice.css">
+<script defer src="/static/tischservice.js"></script>
+{% if seite=='wahl' and kellner %}<script defer src="/static/vendor/jsQR.min.js"></script>{% endif %}</head>
+<body class="tischseite"><main>
+<header><span>{{ shop.name }}</span><nav>
+{% if seite in ('tisch','zahlung','kueche') or (seite=='wahl' and kellner) %}<a href="/theke">Theke</a>{% endif %}
+{% if seite in ('tisch','zahlung','kueche') %}<a href="/kellner">Tischübersicht</a>{% endif %}
+{% if seite in ('chef','druck') %}<a href="/chef-dashboard">Chefbereich</a>{% endif %}
+</nav></header>
+
+{% if seite=='wahl' %}
+<h1>{{ 'Tischservice' if kellner else 'An welchem Tisch sitzt du?' }}</h1>
+<form class="eingabe" method="get"><label>Tischnummer<input type="number" inputmode="numeric" name="nr" min="1" max="{{ config.anzahl }}" required></label><button>Tisch öffnen</button></form>
+{% if kellner %}<button type="button" class="zweitrangig" id="scan">Tisch-QR scannen</button><video id="kamera" autoplay playsinline muted hidden></video><p role="status" id="scanmeldung"></p>{% endif %}
+<section class="raster"{% if kellner %} data-aktuell{% endif %}>
+{% for nr in range(1,config.anzahl+1) %}<a class="kachel" href="{{ url_for('kellner_tisch' if kellner else 'tisch_karte',nr=nr) }}"><strong>Tisch {{ nr }}</strong>{% if kellner %}<small>{{ (summen[nr]|eurocent ~ ' offen') if nr in summen else 'Frei' }}</small>{% endif %}</a>{% endfor %}
+</section>
+{% elif seite=='tisch' %}
+<h1>Tisch {{ nr }}</h1>
+<a class="aktion" href="{{ url_for('kellner_bestellen',nr=nr) }}">Für neuen Gast bestellen</a>
+<div data-aktuell>
+{% if not gaeste %}<p>Noch keine offenen Rechnungen.</p>{% endif %}
+{% if gaeste %}
+<form method="post" action="{{ url_for('kellner_kassieren',nr=nr) }}" id="kassieren">
+{% for g in gaeste %}<article>
+<div class="zeile"><label class="wahl"><input type="checkbox" name="gast" value="{{ g.id }}.{{ g.version }}" data-cent="{{ g.cent }}" {% if g.zahlung %}disabled{% endif %}>Gast {{ nr }}.{{ g.platz }}</label><strong>{{ g.cent|eurocent }}</strong></div>
+<ul>{% for p in g.posten %}<li>{{ p.menge }} × {{ p.name }} {{ p.variante }} <span>{{ p.cent|eurocent }}</span></li>{% endfor %}</ul>
+{% if g.zahlung %}<a href="{{ url_for('kellner_zahlung',key=g.zahlung) }}">Kassiervorgang öffnen</a>{% else %}<a href="{{ url_for('kellner_bestellen',nr=nr,gast=g.id) }}">Für Gast {{ g.platz }} nachbestellen</a>
+ · <a href="{{ url_for('kellner_gastcode',nr=nr,gast=g.id) }}">Gast-QR zeigen</a>{% endif %}
+</article>{% endfor %}
+{% if gaeste|rejectattr('zahlung')|list %}
+<div class="kassieren"><button class="zweitrangig" type="button" id="alle">Alle offenen Gäste wählen</button>
+<p class="zeile">Ausgewählt <strong id="summe" aria-live="polite">0,00 €</strong></p>
+<div class="aktionen">{% if config.bar %}<button name="art" value="bar">Bar kassieren</button>{% endif %}
+{% if config.karte %}<button name="art" value="karte">Mit {{ config.geraet }} kassieren</button>{% endif %}</div></div>{% endif %}
+</form>{% endif %}
+</div>
+{% elif seite=='zahlung' %}
+<h1>{% if status=='BEZAHLT' %}Zahlung abgeschlossen{% elif status=='FREIGEGEBEN' %}Auswahl freigegeben{% else %}Tisch {{ nr }} kassieren{% endif %}</h1>
+<article><p>Tisch {{ nr }}{% for g in gaeste %} · Gast {{ g[1] }}{% endfor %}</p>
+<strong class="betrag">{{ cent|eurocent }}</strong><p>{{ name }}</p></article>
+{% if status=='OFFEN' %}<form method="post"><p>{% if art=='bar' %}Bestätige die Zahlung, sobald du das Bargeld erhalten hast.{% else %}Gib {{ cent|eurocent }} am Gerät ein. Bestätige erst, wenn das Gerät die Zahlung als erfolgreich anzeigt.{% endif %}</p>
+<button name="aktion" value="bestaetigen">{{ 'Bargeld erhalten' if art=='bar' else 'Kartenzahlung erfolgreich' }}</button>
+<button class="zweitrangig" name="aktion" value="freigeben">Keine Zahlung erhalten · freigeben</button></form>{% endif %}
+<p><a href="{{ url_for('kellner_tisch',nr=nr) }}">Zurück zu Tisch {{ nr }}</a></p>
+{% elif seite=='einladung' %}<h1>Gemeinsam auf {{ nr }}.{{ platz }} bestellen?</h1>
+<p>Deine nächsten Bestellungen werden zur offenen Rechnung von Gast {{ platz }} an Tisch {{ nr }} hinzugefügt.</p>
+<form method="post"><button>Gemeinsame Rechnung verwenden</button></form>
+<form method="post" action="{{ url_for('tisch_einzeln',nr=nr) }}"><button class="zweitrangig">Eigene Rechnung verwenden</button></form>
+{% elif seite=='gastcode' %}<h1>Gemeinsame Rechnung {{ nr }}.{{ platz }}</h1>
+<p>Der Gast kann diesen Code scannen und auf derselben Rechnung nachbestellen.</p>
+<img class="qr" src="data:image/png;base64,{{ qr }}" alt="QR-Code zur gemeinsamen Rechnung">
+<a href="{{ url_for('kellner_tisch',nr=nr) }}">Zurück zum Tisch</a>
+{% elif seite=='chef' %}
+<h1>Tischservice einrichten</h1>{% if request.args.get('gespeichert') %}<p role="status">Einstellungen gespeichert.</p>{% endif %}
+<form method="post"><article><label>Anzahl der Tische<input name="anzahl" type="number" min="0" max="200" value="{{ config.anzahl }}" required></label><small>Die Tische werden ab 1 nummeriert. Mit 0 schaltest du neue Tischbestellungen aus.</small>
+<h2>Zahlungsarten</h2><label class="wahl"><input type="checkbox" name="bar" {% if config.bar %}checked{% endif %}>Barzahlung</label>
+<label class="wahl"><input type="checkbox" name="karte" {% if config.karte %}checked{% endif %}>Kartenzahlung am eigenen Gerät</label>
+<label>Gerätename für das Personal<input name="geraet" maxlength="50" value="{{ config.geraet }}"></label>
+<button>Speichern</button></article></form>
+{% if config.anzahl %}<h2>QR-Codes drucken</h2><div class="aktionen"><a class="aktion" href="/chef-tische/druck?art=einzeln">Eigener Code pro Tisch</a><a class="aktion zweitlink" href="/chef-tische/druck?art=gemeinsam">Ein Code mit Tischauswahl</a></div>
+<p><a href="/kellner">Kellneransicht öffnen</a> · <a href="/kueche">Küchentablet öffnen</a></p>{% endif %}
+{% elif seite=='druck' %}
+<h1>Tischaufsteller</h1><button type="button" onclick="window.print()">Drucken</button>
+<div class="druckbogen">{% for nr in nummern %}<section><strong>{{ shop.name }}</strong><h2>{{ 'Tisch ' ~ nr if nr else 'Am Tisch bestellen' }}</h2>
+<img class="qr" src="{{ url_for('chef_tische_qr',nr=nr) }}" alt="Bestell-QR-Code {{ nr or '' }}"><p>{{ 'Scannen und bestellen' if nr else 'Scannen und Tischnummer auswählen' }}</p></section>{% endfor %}</div>
+{% elif seite=='kueche' %}
+<h1>Küchenbons</h1><p role="status" id="kuechenstatus"></p><section id="kuechenbons" class="bons">
+{% for bid,bon in bons %}<article><div class="zeile"><h2>#{{ bon.bestellnummer }}</h2><strong>{{ ('Tisch ' ~ bon.tisch) if bon.tisch else bon.bestellart }}</strong></div>
+{% for p in bon.positionen %}<div class="gericht"><b>{{ p.menge }} × {{ p.produkt }} {{ p.variante }}</b>
+{% if p.beilage %}<small>Beilage · {{ p.beilage }}</small>{% endif %}{% if p.menue %}<small>Menü · {{ p.menue.name if p.menue is mapping else p.menue }}</small>{% endif %}
+{% for feld,label in [('saucen','Soßen'),('ohne','Ohne'),('extras','Extras')] %}{% if p[feld] %}<small>{{ label }} · {% for x in p[feld] %}{{ x.name if x is mapping else x }}{% if not loop.last %}, {% endif %}{% endfor %}</small>{% endif %}{% endfor %}
+{% if p.hinweis %}<small>{{ p.hinweis }}</small>{% endif %}</div>{% endfor %}
+{% if bon.kunde and bon.kunde.hinweis %}<p>{{ bon.kunde.hinweis }}</p>{% endif %}
+<form method="post" action="{{ url_for('kueche_fertig',bid=bid) }}"><button>Fertig zubereitet</button></form></article>
+{% else %}<p>Alle Bons sind abgearbeitet.</p>{% endfor %}</section>
+{% else %}<h1>Bitte prüfen</h1><p role="alert">{{ meldung }}</p><button class="zweitrangig" onclick="history.back()">Zurück</button>{% endif %}
+</main></body></html>

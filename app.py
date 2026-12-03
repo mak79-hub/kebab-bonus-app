@@ -22,8 +22,9 @@ from flask import Flask, request, render_template, url_for, redirect, session, s
 from werkzeug.security import generate_password_hash, check_password_hash
 from pywebpush import webpush, WebPushException
 from praemien_katalog import PRAEMIEN_KATALOG, PRAEMIEN_EXTRAS, PRAEMIEN_MENUES
+import tischservice
 from schema import foundation, complete
-from shop import paid_positions, purchase_points
+from shop import config as shop_config, paid_positions, purchase_points, transaction
 from decimal import Decimal
 
 
@@ -98,7 +99,6 @@ def get_einstellung(schluessel, standardwert=""):
     return ergebnis[0] if ergebnis else standardwert
 
 def init_db():
-    from shop import transaction
     with transaction(get_db_connection) as cur:
         foundation(cur)
 
@@ -222,10 +222,14 @@ def init_db():
                 fehler TEXT
             );
         """)
+        cur.execute("ALTER TABLE druckauftraege ADD COLUMN IF NOT EXISTS auftragsschluessel TEXT")
+        cur.execute("ALTER TABLE druckauftraege ADD COLUMN IF NOT EXISTS uebernommen_am TIMESTAMPTZ")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_druckauftraege_bestellung ON druckauftraege(bestellung_id)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_druckauftraege_status ON druckauftraege(status, erstellt_am);")
     
     
         complete(cur)
+        tischservice.schema(cur)
 
 
 def make_qr_code(data):
@@ -2071,6 +2075,8 @@ def reader_fuer_station(station):
 
 
 def druckauftrag_anlegen(cur, bestellung_id, payload):
+    if "shop_name" not in payload:
+        payload["shop_name"] = shop_config(get_db_connection)["name"]
     cur.execute("""
         INSERT INTO druckauftraege (bestellung_id, payload)
         VALUES (%s, %s)
@@ -2134,9 +2140,14 @@ def api_theke_bestellungen():
                 b.gewuenschte_zeit,
                 b.station,
                 b.druckstatus,
-                b.vergebene_punkte
-            FROM bestellungen b
-            WHERE b.bestelldatum = CURRENT_DATE
+                b.vergebene_punkte,
+                (SELECT d.id FROM druckauftraege d WHERE d.bestellung_id=b.id
+                 AND (d.status='FEHLER' OR (d.status='IN_DRUCK' AND d.uebernommen_am < now() - interval '5 minutes'))
+                 ORDER BY d.id LIMIT 1), tg.tisch, tg.platz
+            FROM bestellungen b LEFT JOIN tisch_gaeste tg ON tg.id=b.tisch_gast_id
+            WHERE b.bestelldatum = CURRENT_DATE OR (
+                b.status NOT IN ('BEZAHLT','STORNIERT')
+                AND b.sumup_status IN ('STARTED','PENDING','CANCEL_REQUESTED'))
             ORDER BY b.erstellt_am ASC
             LIMIT 200
         """)
@@ -2227,6 +2238,8 @@ def api_theke_bestellungen():
                 "gewuenschte_zeit": zeile[22] or "",
                 "station": zeile[23] or "",
                 "druckstatus": zeile[24],
+                "wiederholbarer_druckauftrag": zeile[26],
+                "tisch": zeile[27], "platz": zeile[28],
                 "erstellt_am": zeile[7].isoformat(),
                 "items": positionen_nach_bestellung.get(zeile[0], [])
             })
@@ -2259,7 +2272,7 @@ def api_bestellung():
         return jsonify({"ok": False, "fehler": "Die Bestellung enthält zu viele Positionen."}), 400
 
     bestellquelle_vorab = text_feld(daten, "bestellquelle", 30).upper() or "KUNDEN_APP"
-    if not (bestellquelle_vorab == "MITARBEITER" and theke_zugriff_erlaubt()):
+    if not (bestellquelle_vorab in ("MITARBEITER","TISCH") and theke_zugriff_erlaubt()):
         status = aktueller_bestellstatus()
         if not status["offen"]:
             meldung = "Heute ist Ruhetag. Bestellungen sind heute nicht möglich." if status["ruhetag"] else "Bestellungen sind zurzeit nicht verfügbar."
@@ -2278,6 +2291,10 @@ def api_bestellung():
         wiederholung = repeated_order(cur, meta)
         if wiederholung is not None:
             return wiederholung
+        tisch_gast_id = None
+        tisch_label = None
+        if bestellquelle_vorab == "TISCH":
+            tisch_gast_id, tisch_label = tischservice.gast_fuer_bestellung(cur, daten, theke_zugriff_erlaubt())
         cur.execute("SELECT pg_advisory_xact_lock(hashtext('bestellungen_tagesnummer_' || CURRENT_DATE::text));")
         cur.execute("""
             SELECT COALESCE(MAX(tagesnummer), 99) + 1
@@ -2291,7 +2308,7 @@ def api_bestellung():
         kunden_id = None
         kunden_code = session.get("kunde_id")
 
-        if kunden_code:
+        if kunden_code and not (tisch_gast_id and theke_zugriff_erlaubt()):
             cur.execute("""
                 SELECT id
                 FROM kunden
@@ -2307,7 +2324,7 @@ def api_bestellung():
         bestellquelle = text_feld(daten, "bestellquelle", 30).upper() or "KUNDEN_APP"
         bestellart = text_feld(daten, "bestellart", 20).upper() or "ABHOLUNG"
         station = text_feld(daten, "station", 30).upper()
-        erlaubte_quellen = {"KUNDEN_APP", "MITARBEITER", "BESTELLMONITOR_1", "BESTELLMONITOR_2"}
+        erlaubte_quellen = {"TISCH", "KUNDEN_APP", "MITARBEITER", "BESTELLMONITOR_1", "BESTELLMONITOR_2"}
         erlaubte_arten = {"ABHOLUNG", "VOR_ORT", "LIEFERUNG"}
         if bestellquelle not in erlaubte_quellen or bestellart not in erlaubte_arten:
             return jsonify({"ok": False, "fehler": "Bestellquelle oder Bestellart ist ungültig."}), 400
@@ -2315,7 +2332,7 @@ def api_bestellung():
             return jsonify({"ok": False, "fehler": "Nicht als Mitarbeiter angemeldet."}), 401
 
         zahlungsart = text_feld(daten, "zahlungsart", 30).upper() or "BAR"
-        erlaubte_zahlungen = {"BAR", "SUMUP", "BAR_LIEFERUNG", "KARTE_LIEFERUNG", "BEI_ABHOLUNG"}
+        erlaubte_zahlungen = {"OFFEN"} if tisch_gast_id else {"BAR", "SUMUP", "BAR_LIEFERUNG", "KARTE_LIEFERUNG", "BEI_ABHOLUNG"}
         if zahlungsart not in erlaubte_zahlungen:
             return jsonify({"ok": False, "fehler": "Zahlungsart ist ungültig."}), 400
         kundenname = text_feld(daten, "kundenname", 100)
@@ -2342,9 +2359,9 @@ def api_bestellung():
                 (token, tagesnummer, kunde_id, gesamtbetrag, zahlungsart,
                  bestellquelle, bestellart, kundenname, kunden_telefon,
                  lieferadresse, kundenhinweis, gewuenschte_zeit, station, sumup_reader_id,
-                 anfrage_id, anfrage_hash)
+                 anfrage_id, anfrage_hash, tisch_gast_id)
             VALUES
-                (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
         """, (
             token,
@@ -2352,7 +2369,7 @@ def api_bestellung():
             kunden_id,
             gesamtbetrag, zahlungsart, bestellquelle, bestellart, kundenname,
             kunden_telefon, lieferadresse, kundenhinweis, gewuenschte_zeit,
-            station or None, reader_fuer_station(station) or None, meta[0], meta[1]
+            station or None, None if tisch_gast_id else (reader_fuer_station(station) or None), meta[0], meta[1], tisch_gast_id
         ))
 
         bestellung_id = cur.fetchone()[0]
@@ -2410,7 +2427,7 @@ def api_bestellung():
             })
 
         druckauftrag_anlegen(cur, bestellung_id, {
-            "bestellnummer": tagesnummer, "quelle": bestellquelle, "bestellart": bestellart,
+            "tisch": tisch_label, "bestellnummer": tagesnummer, "quelle": bestellquelle, "bestellart": bestellart,
             "zahlungsart": zahlungsart,
             "kunde": {"name": kundenname, "telefon": kunden_telefon, "adresse": lieferadresse,
                       "zeit": gewuenschte_zeit, "hinweis": kundenhinweis},
@@ -2425,9 +2442,12 @@ def api_bestellung():
             "bestellnummer": tagesnummer,
             "token": token,
             "qr": "ORDER:" + token,
-            "druckstatus": "BEREIT"
+            "druckstatus": "BEREIT", "tisch": tisch_label
         })
 
+    except tischservice.TischFehler:
+        conn.rollback()
+        raise
     except Exception as e:
         conn.rollback()
         return jsonify({
@@ -2521,6 +2541,17 @@ def sumup_zahlung_in_db_abschliessen(cur, bestellung_id, kunde_id, gesamtbetrag,
     return vergebene_punkte
 
 
+def anderer_checkout_laeuft(cur, reader_id, bestellung_id):
+    # Terminate targets a device. Serialize decisions about its current checkout.
+    cur.execute("SELECT pg_advisory_xact_lock(7319, hashtext(%s))", (reader_id,))
+    cur.execute("""
+        SELECT 1 FROM bestellungen WHERE sumup_reader_id=%s AND id<>%s
+          AND sumup_status IN ('STARTED','PENDING','CANCEL_REQUESTED')
+          AND status NOT IN ('BEZAHLT','STORNIERT') LIMIT 1
+    """, (reader_id, bestellung_id))
+    return cur.fetchone() is not None
+
+
 @app.route("/api/bestellung/<token>/sumup/start", methods=["POST"])
 def api_sumup_start(token):
     # Mitarbeiter dürfen Thekenzahlungen starten; ein Bestellmonitor nur seine eigene Bestellung.
@@ -2533,34 +2564,25 @@ def api_sumup_start(token):
             FROM bestellungen WHERE token = %s FOR UPDATE
         """, (token,))
         bestellung = cur.fetchone()
-        terminal_bestellung = bool(bestellung and str(bestellung[6] or "").startswith("BESTELLMONITOR_"))
-        if not theke_zugriff_erlaubt() and not terminal_bestellung:
-            return jsonify({"ok": False, "fehler": "Nicht angemeldet."}), 401
-        reader_id = bestellung[7] if bestellung else ""
-    except Exception:
-        cur.close()
-        conn.close()
-        raise
-
-    fehlend = sumup_konfiguration(vollstaendig=False)
-    if not reader_id:
-        fehlend.append("Kartenterminal dieser Station")
-    if fehlend:
-        cur.close()
-        conn.close()
-        return jsonify({
-            "ok": False,
-            "fehler": "SumUp ist noch nicht vollständig eingerichtet: " + ", ".join(fehlend)
-        }), 503
-    try:
         if not bestellung:
-            return jsonify({"ok": False, "fehler": "Bestellung nicht gefunden."}), 404
+            return jsonify(ok=False, fehler="Bestellung nicht gefunden."), 404
+        if not theke_zugriff_erlaubt() and not str(bestellung[6] or "").startswith("BESTELLMONITOR_"):
+            return jsonify(ok=False, fehler="Nicht angemeldet."), 401
+        reader_id = bestellung[7]
         if bestellung[2] in ("BEZAHLT", "STORNIERT"):
             return jsonify({"ok": False, "fehler": "Die Bestellung ist bereits bezahlt oder storniert."}), 409
         if bestellung[3] == "BONUSPUNKTE":
             return jsonify({"ok": False, "fehler": "Prämienbestellungen werden mit Punkten bezahlt."}), 409
-        if bestellung[4] and bestellung[5] in ("STARTED", "PENDING"):
+        if bestellung[4] and bestellung[5] in ("STARTED", "PENDING", "CANCEL_REQUESTED"):
             return jsonify({"ok": True, "checkout_id": bestellung[4], "status": bestellung[5]})
+
+        fehlend = sumup_konfiguration(vollstaendig=False)
+        if not reader_id:
+            fehlend.append("Kartenterminal dieser Station")
+        if fehlend:
+            return jsonify(ok=False, fehler="SumUp-Einrichtung fehlt: " + ", ".join(fehlend)), 503
+        if anderer_checkout_laeuft(cur, reader_id, bestellung[0]):
+            return jsonify(ok=False, fehler="Am Kartenterminal ist noch eine andere Zahlung offen. Bitte deren Status prüfen."), 409
 
         transaction_id = str(uuid.uuid4())
         betrag_cent = betrag_in_cent(bestellung[1])
@@ -2604,12 +2626,23 @@ def api_sumup_start(token):
 
 @app.route("/api/bestellung/<token>/sumup/status")
 def api_sumup_status(token):
+    return sumup_checkout_pruefen(token, abbrechen=False)
+
+
+@app.route("/api/bestellung/<token>/sumup/abbrechen", methods=["POST"])
+def api_sumup_abbrechen(token):
+    if not theke_zugriff_erlaubt():
+        return jsonify(ok=False, fehler="Nicht angemeldet."), 401
+    return sumup_checkout_pruefen(token, abbrechen=True)
+
+
+def sumup_checkout_pruefen(token, abbrechen):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
         cur.execute("""
             SELECT id, kunde_id, gesamtbetrag, status, punkte_gutgeschrieben,
-                   sumup_checkout_id, sumup_status, bestellquelle, sumup_reader_id
+                   sumup_checkout_id, sumup_status, bestellquelle, sumup_reader_id, station
             FROM bestellungen WHERE token = %s FOR UPDATE
         """, (token,))
         bestellung = cur.fetchone()
@@ -2624,21 +2657,28 @@ def api_sumup_status(token):
         if not bestellung[5]:
             return jsonify({"ok": False, "fehler": "Für diese Bestellung wurde keine SumUp-Zahlung gestartet."}), 409
 
-        antwort = sumup_anfrage(
-            "GET",
-            f"/v0.1/merchants/{urllib.parse.quote(SUMUP_MERCHANT_CODE)}/readers/"
-            f"{urllib.parse.quote(bestellung[8] or SUMUP_READER_ID)}/checkout/{urllib.parse.quote(bestellung[5])}"
-        )
-        daten = sumup_daten(antwort)
-        status = str(daten.get("status") or "pending").lower()
+        checkout_id, lokaler_status, reader_id = bestellung[5], bestellung[6], bestellung[8]
+        if abbrechen:
+            anfrage = request.get_json(silent=True) or {}
+            if not isinstance(anfrage, dict) or anfrage.get("checkout_id") != checkout_id:
+                return jsonify(ok=False, fehler="Die Zahlungsanfrage hat sich geändert. Bitte den Status neu laden."), 409
+        if not reader_id and not abbrechen:
+            reader_id = reader_fuer_station(bestellung[9])
+        if not reader_id:
+            return jsonify(ok=False, fehler="Für diese Kartenzahlung fehlt die gespeicherte Terminal-ID. Bitte bei SumUp prüfen."), 409
+        reader_pfad = (f"/v0.1/merchants/{urllib.parse.quote(SUMUP_MERCHANT_CODE, safe='')}"
+                       f"/readers/{urllib.parse.quote(reader_id, safe='')}")
+        daten = sumup_daten(sumup_anfrage("GET", reader_pfad + "/checkout/" + urllib.parse.quote(checkout_id, safe="")))
+        if daten.get("checkout_id") != checkout_id:
+            raise RuntimeError("SumUp hat die Zahlungskennung nicht bestätigt.")
+        status = str(daten.get("status") or "").lower()
         sumup_betrag = (daten.get("total_amount") or {}).get("value")
 
         if status == "successful":
             geld = daten.get("total_amount") or {}
             if (isinstance(sumup_betrag, bool) or not isinstance(sumup_betrag, int)
                     or sumup_betrag != betrag_in_cent(bestellung[2])
-                    or geld.get("currency") != "EUR" or geld.get("minor_unit") != 2
-                    or daten.get("checkout_id") != bestellung[5]):
+                    or geld.get("currency") != "EUR" or geld.get("minor_unit", 2) != 2):
                 raise RuntimeError("SumUp-Zahlungskennung, Betrag oder Währung konnten nicht bestätigt werden.")
             punkte = sumup_zahlung_in_db_abschliessen(
                 cur, bestellung[0], bestellung[1], bestellung[2], bestellung[4]
@@ -2649,14 +2689,32 @@ def api_sumup_status(token):
         if status in ("failed", "cancelled"):
             fehlertext = daten.get("payment_failure_reason") or "Zahlung fehlgeschlagen oder abgebrochen."
             cur.execute("""
-                UPDATE bestellungen SET sumup_status = %s, sumup_fehler = %s WHERE id = %s
+                UPDATE bestellungen SET sumup_status = %s, sumup_fehler = %s,
+                    zahlungsart = 'BAR' WHERE id = %s
             """, (status.upper(), fehlertext, bestellung[0]))
             conn.commit()
             return jsonify({"ok": True, "status": status.upper(), "fehler": fehlertext})
 
-        cur.execute("UPDATE bestellungen SET sumup_status = 'PENDING' WHERE id = %s", (bestellung[0],))
-        conn.commit()
-        return jsonify({"ok": True, "status": "PENDING"})
+        if status != "pending":
+            raise RuntimeError("SumUp hat keinen eindeutigen Zahlungsstatus gemeldet.")
+        # Older releases could record cancellation before the device confirmed it.
+        if lokaler_status not in ("PENDING", "STARTED", "CANCEL_REQUESTED") or not bestellung[8]:
+            cur.execute("""
+                UPDATE bestellungen SET zahlungsart='SUMUP', sumup_status='PENDING', sumup_reader_id=%s
+                WHERE id=%s
+            """, (reader_id, bestellung[0]))
+            conn.commit()
+            if abbrechen:
+                return jsonify(ok=False, fehler="SumUp meldet diese Zahlung noch als offen. Bitte den Abbruch erneut bestätigen."), 409
+            return jsonify(ok=True, status="PENDING")
+        if abbrechen and lokaler_status != "CANCEL_REQUESTED":
+            if anderer_checkout_laeuft(cur, reader_id, bestellung[0]):
+                return jsonify(ok=False, fehler="Diesem Terminal sind mehrere offene Zahlungen zugeordnet. Bitte zuerst ihren Status prüfen."), 409
+            sumup_anfrage("POST", reader_pfad + "/terminate", {})
+            cur.execute("UPDATE bestellungen SET sumup_status='CANCEL_REQUESTED' WHERE id=%s", (bestellung[0],))
+            conn.commit()
+            lokaler_status = "CANCEL_REQUESTED"
+        return jsonify(ok=True, status="CANCEL_REQUESTED" if lokaler_status == "CANCEL_REQUESTED" else "PENDING")
     except Exception as e:
         conn.rollback()
         return jsonify({"ok": False, "fehler": str(e)}), 502
@@ -2667,7 +2725,9 @@ def api_sumup_status(token):
 
 @app.route("/api/druckauftraege")
 def api_druckauftraege():
-    if not theke_zugriff_erlaubt() and not druck_agent_erlaubt():
+    if druck_agent_erlaubt():
+        return jsonify(ok=False, fehler="Bitte den lokalen Druckagenten aktualisieren."), 426
+    if not theke_zugriff_erlaubt():
         return jsonify({"ok": False, "fehler": "Nicht angemeldet."}), 401
     conn = get_db_connection()
     cur = conn.cursor()
@@ -2686,70 +2746,57 @@ def api_druckauftraege():
         conn.close()
 
 
-@app.route("/api/druckauftraege/<int:auftrag_id>/status", methods=["POST"])
-def api_druckauftrag_status(auftrag_id):
-    if not theke_zugriff_erlaubt() and not druck_agent_erlaubt():
-        return jsonify({"ok": False, "fehler": "Nicht angemeldet."}), 401
-    daten = request.get_json(silent=True) or {}
-    status = str(daten.get("status") or "").upper()
-    if status not in {"GEDRUCKT", "FEHLER"}:
-        return jsonify({"ok": False, "fehler": "Ungültiger Druckstatus."}), 400
-    conn = get_db_connection()
-    cur = conn.cursor()
-    try:
+@app.route("/api/druckauftraege/uebernehmen", methods=["POST"])
+def api_druckauftrag_uebernehmen():
+    if not druck_agent_erlaubt():
+        return jsonify(ok=False, fehler="Druckagent-Anmeldung erforderlich."), 401
+    with transaction(get_db_connection) as cur:
+        # Skip rows already being dispatched or cancelled.
         cur.execute("""
-            UPDATE druckauftraege SET status=%s, versuche=versuche+1,
-                gedruckt_am=CASE WHEN %s='GEDRUCKT' THEN CURRENT_TIMESTAMP ELSE gedruckt_am END,
-                fehler=%s WHERE id=%s RETURNING bestellung_id
-        """, (status, status, text_feld(daten, "fehler", 500) or None, auftrag_id))
+            SELECT d.id, b.id, d.payload FROM druckauftraege d
+            JOIN bestellungen b ON b.id=d.bestellung_id
+            WHERE d.status='BEREIT' AND b.status<>'STORNIERT'
+            ORDER BY d.erstellt_am, d.id LIMIT 1 FOR UPDATE OF b, d SKIP LOCKED
+        """)
         row = cur.fetchone()
         if not row:
-            return jsonify({"ok": False, "fehler": "Druckauftrag nicht gefunden."}), 404
-        cur.execute("UPDATE bestellungen SET druckstatus=%s WHERE id=%s", (status, row[0]))
-        conn.commit()
-        return jsonify({"ok": True, "status": status})
-    finally:
-        cur.close()
-        conn.close()
-
-
-@app.route("/api/bestellung/<token>/sumup/abbrechen", methods=["POST"])
-def api_sumup_abbrechen(token):
-    if not theke_zugriff_erlaubt():
-        return jsonify({"ok": False, "fehler": "Nicht angemeldet."}), 401
-
-    conn = get_db_connection()
-    cur = conn.cursor()
-    try:
+            return jsonify(ok=True, auftrag=None)
+        schluessel = secrets.token_urlsafe(24)
         cur.execute("""
-            SELECT id, status, sumup_checkout_id FROM bestellungen
-            WHERE token = %s FOR UPDATE
-        """, (token,))
+            UPDATE druckauftraege SET status='IN_DRUCK', auftragsschluessel=%s,
+                uebernommen_am=now(), versuche=versuche+1 WHERE id=%s
+        """, (schluessel, row[0]))
+        cur.execute("UPDATE bestellungen SET druckstatus='IN_DRUCK' WHERE id=%s", (row[1],))
+    return jsonify(ok=True, auftrag={"id": row[0], "payload": row[2], "schluessel": schluessel})
+
+
+@app.route("/api/druckauftraege/<int:auftrag_id>/status", methods=["POST"])
+def api_druckauftrag_status(auftrag_id):
+    if not druck_agent_erlaubt():
+        return jsonify(ok=False, fehler="Druckagent-Anmeldung erforderlich."), 401
+    daten = request.get_json(silent=True)
+    if not isinstance(daten, dict) or daten.get("status") not in ("GEDRUCKT", "FEHLER"):
+        return jsonify(ok=False, fehler="Ungültiger Druckstatus."), 400
+    status = daten["status"]
+    with transaction(get_db_connection) as cur:
+        cur.execute("""
+            SELECT b.id FROM bestellungen b JOIN druckauftraege d ON d.bestellung_id=b.id
+            WHERE d.id=%s FOR UPDATE OF b
+        """, (auftrag_id,))
         bestellung = cur.fetchone()
         if not bestellung:
-            return jsonify({"ok": False, "fehler": "Bestellung nicht gefunden."}), 404
-        if bestellung[1] == "BEZAHLT":
-            return jsonify({"ok": False, "fehler": "Die Zahlung wurde bereits abgeschlossen."}), 409
-        if bestellung[2]:
-            sumup_anfrage(
-                "POST",
-                f"/v0.1/merchants/{urllib.parse.quote(SUMUP_MERCHANT_CODE)}/readers/"
-                f"{urllib.parse.quote(SUMUP_READER_ID)}/terminate",
-                {}
-            )
-        cur.execute("""
-            UPDATE bestellungen
-            SET zahlungsart = 'BAR', sumup_status = 'CANCELLED', sumup_fehler = NULL
-            WHERE id = %s
-        """, (bestellung[0],))
-        conn.commit()
-        return jsonify({"ok": True, "status": "CANCELLED"})
-    except Exception as e:
-        conn.rollback()
-        return jsonify({"ok": False, "fehler": str(e)}), 502
-    finally:
-        cur.close()
-        conn.close()
+            return jsonify(ok=False, fehler="Druckauftrag nicht gefunden."), 404
+        cur.execute("SELECT status, auftragsschluessel FROM druckauftraege WHERE id=%s FOR UPDATE", (auftrag_id,))
+        bisher, schluessel = cur.fetchone()
+        if not schluessel or schluessel != daten.get("schluessel") or bisher not in ("IN_DRUCK", status):
+            return jsonify(ok=False, fehler="Diese Übernahme ist nicht mehr gültig."), 409
+        if bisher == "IN_DRUCK":
+            cur.execute("""
+                UPDATE druckauftraege SET status=%s, fehler=%s,
+                    gedruckt_am=CASE WHEN %s='GEDRUCKT' THEN now() END WHERE id=%s
+            """, (status, text_feld(daten, "fehler", 500) or None, status, auftrag_id))
+            cur.execute("UPDATE bestellungen SET druckstatus=%s WHERE id=%s AND status<>'STORNIERT'", (status, bestellung[0]))
+    return jsonify(ok=True, status=status)
 
 
 @app.route("/api/bestellung/<token>/bezahlt", methods=["POST"])
@@ -2807,7 +2854,7 @@ def api_bestellung_bezahlt(token):
                 "bereits_bezahlt": True
             })
 
-        if zahlungsart == "SUMUP" and sumup_status in ("STARTED", "PENDING"):
+        if zahlungsart == "SUMUP" and sumup_status in ("STARTED", "PENDING", "CANCEL_REQUESTED"):
             return jsonify({
                 "ok": False,
                 "fehler": "Die SumUp-Zahlung läuft noch. Bitte den Zahlungsstatus abwarten."
@@ -3231,6 +3278,8 @@ def mitarbeiter():
 
             <a class="btn btn-green" href="/theke">🧾 Theke / Bestellungen</a>
 
+            <a class="btn btn-green" href="/kellner">Tischservice / Kellner</a>
+            <a class="btn btn-green" href="/kueche">Küchentablet</a>
             <a class="btn btn-orange" href="/mitarbeiter-bestellung">🛒 Neue Bestellung aufnehmen</a>
 
             <a class="btn btn-red" href="/scanner">QR-Code scannen</a>
@@ -3728,6 +3777,7 @@ def chef_dashboard():
             <div class="menu-grid">
 
             <a class="menu-box menu-blue" href="/theke">🧾 Theke / Bestellungen</a>
+            <a class="menu-box menu-blue" href="/chef-tische"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#dine"></use></svg> Tische &amp; QR-Codes</a>
             <a class="menu-box menu-blue" href="/chef-kunden">👥 Kunden</a>
             <a class="menu-box menu-green" href="/chef-gutschriften">💰 Gutschriften</a>
             <a class="menu-box menu-orange" href="/chef-einloesungen">🎁 Einlösungen</a>
@@ -5469,6 +5519,7 @@ def chef_einstellungen():
                 <a class="menu-box menu-purple" href="/chef-laden">Laden &amp; Module</a>
                 <a class="menu-box menu-orange" href="/chef-speisekarte">Speisekarte &amp; Preise</a>
                 <a class="menu-box menu-blue" href="/chef-sicherheit">Zwei-Faktor-Anmeldung</a>
+                <a class="menu-box menu-gray" href="/chef-tische">Tische, QR-Codes und Zahlungsarten</a>
                 <a class="menu-box menu-gray" href="/chef-terminals">Bestellgeräte autorisieren</a>
                 
 

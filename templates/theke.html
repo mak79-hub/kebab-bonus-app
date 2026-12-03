@@ -298,6 +298,8 @@
     </div>
     <div class="header-badges">
         {% if theke_ist_mitarbeiter %}<a class="header-link" href="/mitarbeiter">Bonusverwaltung</a>{% endif %}
+        <a class="header-link" href="/kellner">Tischrechnungen / Kellner</a>
+        <a class="header-link" href="/kueche">Küche</a>
         <a class="header-link" href="/mitarbeiter-bestellung">+ Bestellung</a>
         {% if theke_ist_chef %}<a class="header-link" href="/chef-dashboard">Chef-Dashboard</a>{% endif %}
         <button class="header-badge camera-btn" id="cameraButton" onclick="startQrScanner(false)">Kamera aktivieren</button>
@@ -694,7 +696,7 @@ function renderQueueRow(order) {
     var bonus = order.bonus_kunde ? ' · Bonuskunde' : '';
     return '<button class="queue-row' + rowClass + '" onclick="openOrderDetail(\'' + esc(order.internalId) + '\')">' +
         '<div class="queue-number">#' + esc(order.visibleNumber) + '</div>' +
-        '<div class="queue-info"><div class="queue-status">' + esc(STATUS_LABELS[order.status] || order.status) + '</div>' +
+        '<div class="queue-info"><div class="queue-status">' + (order.tisch ? 'Tisch ' + Number(order.tisch) + '.' + Number(order.platz) + ' · ' : '') + esc(STATUS_LABELS[order.status] || order.status) + '</div>' +
         '<div class="queue-sub">' + formatTime(order.erstellt_am) + ' · ' + anzahl + ' Artikel' + bonus + '</div></div>' +
         '<div class="queue-total">' + orderTotalText(order) + '</div>' +
         '<div class="queue-arrow">›</div></button>';
@@ -842,6 +844,9 @@ function renderOrderCard(order) {
     if (order.gewuenschte_zeit) h += ' · ⏰ ' + esc(order.gewuenschte_zeit);
     if (order.druckstatus) h += ' · <svg class="ui-icon"><use href="/static/icons/ui-icons.svg#printer"></use></svg> ' + esc(order.druckstatus);
     h += '</div>';
+    if (!isStorniert && Number.isInteger(order.wiederholbarer_druckauftrag)) {
+        h += '<button class="retry-btn" onclick="wiederholeDruck(' + order.wiederholbarer_druckauftrag + ')">Bon prüfen und erneut drucken</button>';
+    }
     if (order.kundenname || order.kunden_telefon || order.lieferadresse || order.kundenhinweis) {
         h += '<div class="order-item"><div class="item-details">';
         if (order.kundenname) h += '<div class="item-detail">Kunde: ' + esc(order.kundenname) + '</div>';
@@ -897,7 +902,9 @@ function renderOrderCard(order) {
     h += '</div>';
 
     h += '<div class="order-footer" id="footer-' + order.internalId + '">';
-    if (isPaid) {
+    if (order.tisch && !isPaid && !isStorniert) {
+        h += '<a class="pay-btn" href="/kellner/' + Number(order.tisch) + '">Tisch ' + Number(order.tisch) + ' kassieren</a>';
+    } else if (isPaid) {
         h += '<div class="paid-info">';
         h += '<div class="status-label">✓ BEZAHLT</div>';
         if (order.zahlungsart) h += '<div style="font-size:0.8rem;color:var(--gray);margin-top:4px;">' + esc(order.zahlungsart) + '</div>';
@@ -919,6 +926,9 @@ function renderOrderCard(order) {
         if (isBonusOrder(order)) {
             h += '<button class="pay-btn" id="payBtn-' + order.internalId + '"' + (isProcessing ? ' disabled' : '') +
                 ' onclick="confirmBonusPayment(\'' + order.internalId + '\')">PUNKTE DIREKT EINLÖSEN</button>';
+        } else if (['PENDING', 'STARTED', 'CANCEL_REQUESTED'].includes(order.sumup_status)) {
+            h += '<button class="pay-btn" ' + (isProcessing ? 'disabled ' : '') +
+                'onclick="startSumUpPayment(\'' + order.internalId + '\')">Kartenzahlung prüfen</button>';
         } else {
             h += '<button class="pay-btn" id="payBtn-' + order.internalId + '"' + (isProcessing ? ' disabled' : '') +
                 ' onclick="confirmBarPayment(\'' + order.internalId + '\')">BAR DIREKT BEZAHLT</button>';
@@ -934,6 +944,18 @@ function renderOrderCard(order) {
 // ============================================================
 // ZAHLUNGSDIALOG
 // ============================================================
+async function wiederholeDruck(id) {
+    if (!window.confirm('Bitte am Drucker prüfen, ob der Bon schon vorliegt. Soll dieser Bon erneut gedruckt werden?')) return;
+    try {
+        var response = await fetch('/api/druckauftraege/' + id + '/wiederholen', {method: 'POST'});
+        var result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.fehler || 'Wiederholung fehlgeschlagen.');
+    } catch (error) {
+        window.alert(error.message);
+    }
+    loadThekenBestellungen();
+}
+
 function openPaymentDialog(internalId) {
     if (processingPayments[internalId]) return;
     var order = orders.find(function(o) { return o.internalId === internalId; });
@@ -1070,7 +1092,7 @@ function startSumUpPayment(internalId) {
     html += '<div class="sumup-step active" id="sumup-step2">⏳ Warte auf Kartenzahlung am Terminal …</div>';
     html += '<div class="sumup-step pending" id="sumup-step3">Ergebnis wird erwartet …</div>';
     html += '</div>';
-    html += '<button class="dialog-btn cancel" style="margin-top:10px" onclick="abortSumUpPayment(\'' + internalId + '\')">ZAHLUNG ABBRECHEN</button>';
+    html += '<button id="abortSumUp" class="dialog-btn cancel" disabled style="margin-top:10px" onclick="abortSumUpPayment(\'' + internalId + '\')">ZAHLUNG ABBRECHEN</button>';
 
     showDialog(html);
 
@@ -1085,6 +1107,12 @@ function startSumUpPayment(internalId) {
         });
     }).then(function(data) {
         order.sumup_checkout_id = data.checkout_id;
+        var abortButton = document.getElementById('abortSumUp');
+        if (abortButton) {
+            abortButton.dataset.checkout = data.checkout_id;
+            abortButton.disabled = data.status === 'CANCEL_REQUESTED';
+            if (abortButton.disabled) abortButton.textContent = 'Warte auf Bestätigung von SumUp …';
+        }
         order.status = STATUS.ZAHLUNG_AUSSTEHEND;
         order.zahlungsstatus = 'PENDING';
         order.sumup_status = 'PENDING';
@@ -1148,19 +1176,18 @@ function abortSumUpPayment(internalId) {
     var order = orders.find(function(o) { return o.internalId === internalId; });
     if (!order || !processingPayments[internalId] || order.status === STATUS.BEZAHLT) return;
 
+    var button = document.getElementById('abortSumUp');
+    if (!button || button.disabled || !button.dataset.checkout) return;
+    button.disabled = true;
     fetch('/api/bestellung/' + encodeURIComponent(order.token) + '/sumup/abbrechen', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({checkout_id: button.dataset.checkout})
     }).then(function(r) { return r.json(); }).then(function(data) {
         if (!data.ok) throw new Error(data.fehler || 'Abbruch nicht möglich.');
-        clearTimeout(sumupPollTimers[internalId]);
-        order.status = STATUS.WARTET_AUF_ZAHLUNG;
-        order.zahlungsart = null;
-        order.zahlungsstatus = null;
-        order.sumup_status = 'CANCELLED';
-        processingPayments[internalId] = false;
-        closeDialog();
-        loadThekenBestellungen();
+        button.textContent = 'Warte auf Bestätigung von SumUp …';
+        // The running status poll also detects payments completed during cancellation.
     }).catch(function(err) {
+        button.disabled = false;
         window.alert(err.message);
     });
 }
