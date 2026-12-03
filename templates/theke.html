@@ -336,6 +336,7 @@
 </div>
 
 <script src="https://unpkg.com/html5-qrcode"></script>
+<script src="/static/theke-rechnungen.js"></script>
 <script>
 // ============================================================
 // SICHERHEIT: HTML ESCAPING
@@ -647,6 +648,9 @@ var lastScannedAt = 0;
 // ============================================================
 function renderOrders() {
     var container = document.getElementById('ordersContainer');
+    var visibleOrders = orders.filter(function(o) {
+        return !o.tisch || (o.status !== STATUS.BEZAHLT && o.status !== STATUS.STORNIERT);
+    });
     var openOrders = orders.filter(function(o) {
         return o.status !== STATUS.BEZAHLT && o.status !== STATUS.STORNIERT;
     });
@@ -657,15 +661,16 @@ function renderOrders() {
     document.getElementById('badgeOpen').textContent = openOrders.length + ' offen';
     document.getElementById('badgePending').textContent = pendingPayments.length + ' Zahlungen';
 
-    if (!orders.length) {
+    if (!visibleOrders.length) {
         container.innerHTML = '<div class="empty-state">' +
             '<div class="empty-icon"><svg class="ui-icon"><use href="/static/icons/ui-icons.svg#clipboard"></use></svg></div>' +
             '<div class="empty-title">Keine Bestellungen</div>' +
             '<p>Neue Bestellungen erscheinen hier automatisch.</p></div>';
+        renderActiveDetail();
         return;
     }
 
-    var sorted = orders.slice().sort(function(a, b) {
+    var sorted = visibleOrders.slice().sort(function(a, b) {
         var aClosed = a.status === STATUS.BEZAHLT || a.status === STATUS.STORNIERT;
         var bClosed = b.status === STATUS.BEZAHLT || b.status === STATUS.STORNIERT;
         if (aClosed !== bClosed) return aClosed ? 1 : -1;
@@ -722,7 +727,7 @@ function closeOrderDetail() {
 function renderActiveDetail() {
     if (!currentOrderId) return;
     var order = orders.find(function(o) { return o.internalId === currentOrderId; });
-    if (!order) { closeOrderDetail(); return; }
+    if (!order || (order.tisch && (order.status === STATUS.BEZAHLT || order.status === STATUS.STORNIERT))) { closeOrderDetail(); return; }
     document.getElementById('detailContent').innerHTML = renderOrderCard(order);
 }
 
@@ -738,7 +743,10 @@ function openOrderFromCode(rawValue) {
     var value = String(rawValue || '').trim().replace(/^ORDER:/i, '').replace(/^#/, '');
     var message = document.getElementById('lookupMessage');
     var order = orders.find(function(o) {
-        return String(o.visibleNumber) === value || o.token === value || o.internalId === value;
+        return String(o.visibleNumber) === value || o.token === value || o.internalId === value ||
+            (o.bestellauftraege || []).some(function(b) {
+                return String(b.nummer) === value || b.token === value || b.id === value;
+            });
     });
     if (!order) {
         message.textContent = 'Keine Bestellung zu „' + value + '“ gefunden.';
@@ -825,6 +833,10 @@ function renderOrderCard(order) {
     h += '<div class="order-header">';
     h += '<div>';
     h += '<div class="order-number">#' + order.visibleNumber + '</div>';
+    if (order.bestellauftraege) {
+        h += '<div>Tisch ' + Number(order.tisch) + '.' + Number(order.platz) +
+            ' · Bestellungen ' + order.bestellauftraege.map(function(b) { return '#' + esc(b.nummer); }).join(', ') + '</div>';
+    }
     h += '<div class="order-status st-' + stClass + '">' + esc(stLabel) + '</div>';
     h += '</div>';
     h += '<div class="order-meta">';
@@ -1263,7 +1275,7 @@ function loadThekenBestellungen() {
             });
         })
         .then(function(data) {
-            orders = data.bestellungen || [];
+            orders = thekenRechnungen(data.bestellungen || []);
             document.getElementById('badgeConn').textContent = '● Verbunden';
             document.getElementById('badgeConn').style.color = 'var(--green)';
             renderOrders();

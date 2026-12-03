@@ -2143,7 +2143,7 @@ def api_theke_bestellungen():
                 b.vergebene_punkte,
                 (SELECT d.id FROM druckauftraege d WHERE d.bestellung_id=b.id
                  AND (d.status='FEHLER' OR (d.status='IN_DRUCK' AND d.uebernommen_am < now() - interval '5 minutes'))
-                 ORDER BY d.id LIMIT 1), tg.tisch, tg.platz
+                 ORDER BY d.id LIMIT 1), tg.tisch, tg.platz, tg.id
             FROM bestellungen b LEFT JOIN tisch_gaeste tg ON tg.id=b.tisch_gast_id
             WHERE b.bestelldatum = CURRENT_DATE OR (
                 b.status NOT IN ('BEZAHLT','STORNIERT')
@@ -2239,7 +2239,7 @@ def api_theke_bestellungen():
                 "station": zeile[23] or "",
                 "druckstatus": zeile[24],
                 "wiederholbarer_druckauftrag": zeile[26],
-                "tisch": zeile[27], "platz": zeile[28],
+                "tisch": zeile[27], "platz": zeile[28], "tisch_gast_id": zeile[29],
                 "erstellt_am": zeile[7].isoformat(),
                 "items": positionen_nach_bestellung.get(zeile[0], [])
             })
